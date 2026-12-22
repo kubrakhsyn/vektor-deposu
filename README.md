@@ -1,3 +1,167 @@
+# Dağıtık Vektör Deposu
+
+Sistem Programlama 2026–2027 dönem ödevi, dört kişilik grup çalışması.
+
+Projede cümleleri anlamlarına göre arayabilen bir depo var. Kayıtlar tek bilgisayarda değil, birden fazla düğümde tutuluyor. Amaç, bir düğüm aniden kapansa bile `OK` cevabı verilmiş hiçbir kaydın kaybolmaması.
+
+## 1. Mimari ve tasarım kararları
+
+### 1.1 Diske yazma ve kurtarma (Kubra)
+
+Kod: `dugum/disk.go`, testler: `dugum/disk_test.go`
+
+Şablonda gelen `BellekDepo` kayıtları sadece RAM'de tutuyordu, yani program kapanınca her şey gidiyordu. `DiskDepo` ise her kaydı iki dosyaya yazıyor:
+
+- `metin.dat`: id, metnin uzunluğu, CRC32 ve metnin kendisi
+- `vektor.dat`: id ve 384 sayılık vektör. Her kayıt 1544 bayt.
+
+**Yazma sırası.** Bir kayıt gelince sırayla şunlar oluyor:
+
+1. Metin `metin.dat` dosyasının sonuna yazılıyor, sonra `fsync` yapılıyor.
+2. Vektör `vektor.dat` dosyasının sonuna yazılıyor, sonra `fsync` yapılıyor.
+3. Ancak bundan sonra koordinatöre onay gidiyor.
+
+`write` veriyi hemen diske indirmiyor, önce işletim sisteminin belleğine koyuyor. Diske indiğinden emin olmak için `fsync` gerekiyor.
+
+Önce metni yazıyoruz, çünkü arama kaydı `vektor.dat` içinde bulup metnini `metin.dat` dosyasından okuyacak. Bu sırayla, diskteki her vektörün metni de mutlaka oluyor. Tersi olsaydı çökmeden sonra metni olmayan bir vektör kalabilirdi.
+
+Aynı id ikinci kez gelirse diske tekrar yazmadan başarılı dönüyoruz. Koordinatör cevabı alamayıp aynı isteği yeniden gönderebilir, bu durumda kayıt iki kez yazılmamalı.
+
+**Açılışta kurtarma.** Düğüm açılırken `metin.dat` baştan okunuyor ve her metnin CRC32 değeri kontrol ediliyor. Sonda yarım ya da bozuk kayıt varsa `ftruncate` ile kesiliyor. Bu sırada bellekte "hangi id dosyanın neresinde" bilgisini tutan bir harita kuruluyor. `Getir` bu haritayla kaydı dosyayı taramadan, doğrudan yerinden okuyor.
+
+**İki dosyadaki kayıt sayısı farklıysa.** Program tam iki yazmanın arasında ölürse metin yazılmış, vektör yazılmamış olabilir. Bu durumda **iki dosyada da tam olan kayıtları tutuyoruz, fazlasını kesiyoruz.** Kesilen kayda daha `OK` denmediği için verilen söz bozulmuyor.
+
+Kayıtlar sırayla yazıldığı için bir çökme en fazla **bir kayıtlık** fark bırakabilir. Fark daha büyükse sebep çökme değildir, dosyanın ortası bozulmuş olabilir. O zaman düğüm hata verip açılmıyor ve hiçbir şey silmiyor. Bozuk yerden sonrasını kesseydik `OK` verilmiş sağlam kayıtları da silmiş olurduk.
+
+Bir istisna var: `metin.dat` dosyasının sadece son kaydı bozulmuşsa o kayıt, vektörü tam olsa bile siliniyor. Bu kayda `OK` verilmiş olabilir. Ödev sondaki bozuk kaydın kesilmesini istediği için böyle yaptık. `R=2` olduğunda kaydın diğer kopyası başka bir düğümde duruyor olacak.
+
+**İki kilit kullanıyoruz.** `yazma` kilidi aynı anda tek kaydın dosyalara yazılmasını sağlıyor. `mu` kilidi ise bellekteki haritayı koruyor ve çok kısa tutuluyor. Tek kilit olsaydı her `fsync` sırasında okumalar da beklerdi.
+
+**Yazma hata verirse.** Örneğin disk dolarsa yarım kalan kısım geri siliniyor. `fsync` hata verirse verinin ne kadarının diske indiğini bilemiyoruz, bu yüzden düğüm yeniden açılana kadar yeni kayıt kabul etmiyor.
+
+### 1.2 `mmap` ile arama ve eşlemenin büyütülmesi (Üye 2)
+
+> _Üye 2 yazacak._
+
+### 1.3 Shard haritası ve yerleşim stratejisi (Üye 3)
+
+> _Üye 3 yazacak._
+
+### 1.4 Katalog biçimi ve koordinatörün kurtarılması (Üye 4)
+
+> _Üye 4 yazacak._
+
+## 2. Kurulum ve çalıştırma
+
+Docker Desktop yeterli, en az 4 GB bellek ayrılmış olmalı. Windows'ta repo aşağıdaki gibi indirilmeli, yoksa satır sonları değişebiliyor ve scriptler Docker içinde çalışmıyor:
+
+```
+git clone -c core.autocrlf=input https://github.com/kubrakhsyn/vektor-deposu.git
+cd vektor-deposu
+```
+
+Kümeyi başlatmak için:
+
+```
+docker compose up --build
+```
+
+Kayıtların diske yazılması için `.env` dosyasında `DEPO=disk` olmalı.
+
+Diske yazma testlerini çalıştırmak için (PowerShell):
+
+```
+docker run --rm -v "${PWD}:/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest test -v ./dugum/
+```
+
+## 3. Ölçümler
+
+### M1: `read` ve `mmap` ile arama süresi (Üye 2)
+
+> _Üye 2 yazacak._
+
+### M2: `fsync` ile ve `fsync` olmadan kayıt hızı (Kubra)
+
+**Ortam:** Intel Core i5-10210U, KIOXIA EXCERIA SATA SSD, Windows 11 Pro, Docker Desktop 4.103.0 (WSL 2, 11,58 GB bellek)
+
+**Komut:**
+
+```
+docker run --rm -v "${PWD}:/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest test -run xxx -bench M2 -benchtime 2000x -count 3 ./dugum/
+```
+
+Her denemede tek düğüme 2.000 kayıt yazıldı. Sonuçlar saniyedeki `Kaydet` sayısı:
+
+| Deneme | `fsync` ile | `fsync` olmadan |
+|---|---|---|
+| 1 | 53,4 | 41.592 |
+| 2 | 57,8 | 43.818 |
+| 3 | 56,0 | 50.132 |
+| **Ortalama** | **55,7** | **45.181** |
+
+**Yorum:** `fsync` olmadan yaklaşık 800 kat daha hızlı. Çünkü `fsync` yokken veri sadece belleğe yazılıyor, diskin işini bitirmesi beklenmiyor. `fsync` ile bir kayıt ortalama 18 ms sürüyor. Her kayıtta iki `fsync` olduğu için bu, `fsync` başına yaklaşık 9 ms demek.
+
+**`fsync`'siz sürüm neden kabul edilemez?** Çünkü `OK` dediğimiz anda kayıt henüz diskte olmayabilir. Sadece program `kill -9` ile ölürse veri genelde kaybolmaz, işletim sisteminin belleğinde durur ve sonra diske yazılır. Ama elektrik kesilirse ya da işletim sistemi çökerse o bellek de gider ve `OK` verilmiş kayıtlar kaybolur. Bu yüzden `fsync`'siz sürüm sadece ölçümde kullanılıyor, asıl kodda `fsync` her zaman yapılıyor.
+
+### M3: `strace` ile sistem çağrısı sayıları (Üye 4)
+
+> _Üye 4 yazacak._
+
+## 4. Test sonuçları
+
+### Diske yazma ve kurtarma testleri (Kubra)
+
+Yukarıdaki bilgisayarda 11 testin 11'i geçti. Önemli olanlar:
+
+| Test | Neyi deniyor |
+|---|---|
+| `TestDosyaBicimi` | Diskteki baytlar ödevdeki biçimle aynı mı |
+| `TestIdempotent` | Aynı id ikinci kez gelince tekrar yazılmıyor mu |
+| `TestEszamanli` | 8 goroutine aynı id'leri aynı anda yazınca her biri bir kez mi kaydediliyor |
+| `TestYarimKayitHerBaytta` | Yazma farklı noktalarda yarıda kesilince dosyalar düzgün kurtarılıyor mu |
+| `TestOrtadaBozulmaSilinmez` | Dosyanın ortası bozuksa düğüm hiçbir şey silmeden hata veriyor mu |
+| `TestKill9` | Program yazarken 10 kez `kill -9` ile öldürülünce `OK` alan kayıtlar duruyor mu |
+
+`TestKill9` sırasında `OK` almış 46 kaydın hepsi sonradan okunabildi.
+
+### Bir `Kaydet` sırasındaki sistem çağrıları
+
+`strace` çıktısında yazma sırası görülüyor (satırlar kısaltıldı):
+
+```
+write(metin.dat, ..., 55) = 55
+fsync(metin.dat) = 0
+write(vektor.dat, ..., 1544) = 1544
+fsync(vektor.dat) = 0
+```
+
+55 baytın 16'sı başlık, 39'u metin. 1544 baytın 8'i id, 1536'sı vektör.
+
+### T1–T5
+
+| Test | Durum |
+|---|---|
+| T1 | _Üye 3 yazacak (dağılım hesabı ve `STATS` çıktısıyla)_ |
+| T2 | _Üye 4 yazacak_ |
+| T3 | Düğüm tarafı denendi (aşağıda). `R=2` ile bütün kümede henüz yapılmadı |
+| T4 | _Üye 4 yazacak_ |
+| T5 | _Üye 2 yazacak_ |
+
+**T3 ön denemesi:** Ayrı bir Linux ortamında 3 düğümlü küme, tek kopya (`YERLESIM=basit`) ile çalıştırıldı. Kayıt eklenirken bir düğüm `kill -9` ile öldürülüp yeniden başlatıldı. `OK` almış 8.231 kaydın hepsi okunabildi. Bu deneme `R=2` ile yapılan asıl T3'ün yerine geçmiyor.
+
+## 5. İş bölümü
+
+| Üye | Sorumlu olduğu kısım | Test ve ölçüm |
+|---|---|---|
+| Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2 |
+| _Üye 2_ | `disk.go`: `mmap` ile arama | T5, M1 |
+| _Üye 3_ | `yerlesim.go`: dağıtım ve sorgu | T1 |
+| _Üye 4_ | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T4, M3 |
+
+---
+
+> Buradan sonrası hocanın şablonundaki kullanım kılavuzudur, değiştirilmemiştir.
+
 # Dağıtık Vektör Deposu — Şablon
 
 Sistem Programlama 2026–2027 dönem ödevinin şablon reposudur. Ödevin bütün
