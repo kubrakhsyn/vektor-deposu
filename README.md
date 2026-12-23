@@ -39,9 +39,19 @@ Bir istisna var: `metin.dat` dosyasının sadece son kaydı bozulmuşsa o kayıt
 
 **Yazma hata verirse.** Örneğin disk dolarsa yarım kalan kısım geri siliniyor. `fsync` hata verirse verinin ne kadarının diske indiğini bilemiyoruz, bu yüzden düğüm yeniden açılana kadar yeni kayıt kabul etmiyor.
 
-### 1.2 `mmap` ile arama ve eşlemenin büyütülmesi (Üye 2)
+### 1.2 `mmap` ile arama ve eşlemenin büyütülmesi (Çiğdem)
 
-> _Üye 2 yazacak._
+Kod: `dugum/arama.go`, testler: `dugum/arama_test.go`, T5 verisini üreten program: `cmd/toplu-yukle`
+
+**Arama.** `Ara`, soru vektörünü `vektor.dat` içindeki bütün vektörlerle iç çarpıma sokuyor ve en yüksek `k` skoru döndürüyor. Dosyayı `read` ile okumuyoruz, `mmap` ile belleğe eşliyoruz. Böylece 1.000.000 kayıtta her arama için 1,5 GB veriyi kopyalamak gerekmiyor. Metinler tarama bittikten sonra, yalnızca kazanan `k` kayıt için `metin.dat` dosyasından okunuyor.
+
+**En iyi k.** Bütün skorları sıralamak yerine adayları 4096'lık bir tamponda tutuyoruz. Tampon dolunca `vektor.EnIyiK` ile `k` taneye iniyor, `k`. skordan düşük kayıtlar bundan sonra tampona alınmıyor.
+
+**Eşlemenin büyütülmesi.** Eşlemeyi dosyadan büyük açıyoruz (en az 1024 kayıtlık, sonra kayıt sayısının iki katı). Dosya büyüdükçe yeni kayıtlar aynı eşlemede görünüyor. Pay bitince iki katı büyüklükte yeni bir eşleme açılıyor. Dosyanın sonundan ötesine dokunmak `SIGBUS` hatası verir, bu yüzden arama her zaman kayıt sayısında duruyor.
+
+Büyütmeyi `Kaydet` içinde değil, ihtiyaç olunca `Ara` içinde yapıyoruz. `mmap` hata verirse sadece o arama etkileniyor, diske yazılmış sağlam bir kayıt için hata dönülmüyor.
+
+**`Ara` ile `Kaydet` aynı anda.** Tarama sırasında kilit tutulmuyor. Arama, başladığı andaki kayıt sayısını alıyor ve yalnızca o kadar kayda bakıyor. Dosya sadece sona eklendiği için bu kayıtlar değişmiyor. Eşleme yenilenirse eskisi, onu kullanan aramalar bitince `munmap` ediliyor.
 
 ### 1.3 Shard haritası ve yerleşim stratejisi (Üye 3)
 
@@ -76,9 +86,31 @@ docker run --rm -v "${PWD}:/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 
 ## 3. Ölçümler
 
-### M1: `read` ve `mmap` ile arama süresi (Üye 2)
+### M1: `read` ve `mmap` ile arama süresi (Çiğdem)
 
-> _Üye 2 yazacak._
+**Ortam:** MacBook Pro, Apple M1, 16 GB bellek, dahili Apple SSD, macOS 26.6.2, Docker Desktop 4.96.3 (8 çekirdek, yaklaşık 8 GB bellek ayrılmış)
+
+**Komutlar:** İlki 1.000.000 kayıt (yaklaşık 1,5 GB) üretiyor, ikincisi ölçüyor.
+
+```
+docker run --rm -v "$PWD:/kod" -v vektor-go:/go/pkg/mod -v vektor-m1:/m1 -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest run ./cmd/toplu-yukle -n 1000000 -veri /m1/dugum-1
+docker run --rm -v "$PWD:/kod" -v vektor-go:/go/pkg/mod -v vektor-m1:/m1 -e M1_KLASOR=/m1/dugum-1 -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest test -run xxx -bench M1 -benchtime 5x -count 3 ./dugum/
+```
+
+En yakın 10 kayıt arandı. Her satır 3 tekrarın ortalaması, her tekrarda 5 arama var. Page fault sayıları `getrusage` ile, arama başına:
+
+| Önbellek | Yöntem | Süre (3 tekrar) | Ortalama | Minor fault | Major fault |
+|---|---|---|---|---|---|
+| Sıcak | `read` | 643,5 / 641,8 / 650,7 ms | **645 ms** | 1.415 | 0 |
+| Sıcak | `mmap` | 435,8 / 439,1 / 437,5 ms | **437 ms** | 32 | 0 |
+| Soğuk | `read` | 770,7 / 723,3 / 746,6 ms | **747 ms** | 1.414 | 0 |
+| Soğuk | `mmap` | 454,9 / 454,3 / 458,9 ms | **456 ms** | 1.175 | 1 |
+
+**Yorum:** Sıcak önbellekte `mmap` yaklaşık %32 daha kısa sürüyor. İki yöntemde de tarama kodu aynı, fark okuma yönteminden geliyor: `read` her aramada 1,5 GB veriyi sayfa önbelleğinden bizim belleğimize kopyalıyor, `mmap` kopyalamıyor.
+
+Minor fault sayısı `read`'de yüksek, çünkü her aramada 1,5 GB'lık yeni bir tampon ayrılıyor ve sayfalarına ilk kez dokunuluyor. `mmap`'te eşleme aramalar arasında açık kaldığı için sayfa tablosu zaten dolu. Soğuk ölçümde eşleme yeniden açıldığı için bu sayı artıyor. `read` diskten okurken major fault oluşturmuyor, çünkü diski bekleyen kısım page fault değil, `read` çağrısının kendisi.
+
+**Ölçümün sınırları:** "Soğuk", dosyanın Docker içindeki Linux'un sayfa önbelleğinden `posix_fadvise` ile atılması demek. macOS'un kendi önbelleği boşaltılmadı. Bu yüzden gerçek disk okuması daha yavaş olabilir. Ölçüm sırasında bilgisayar pildeydi ve arka planda yavaş bir indirme sürüyordu.
 
 ### M2: `fsync` ile ve `fsync` olmadan kayıt hızı (Kubra)
 
@@ -145,16 +177,30 @@ fsync(vektor.dat) = 0
 | T2 | _Üye 4 yazacak_ |
 | T3 | Düğüm tarafı denendi (aşağıda). `R=2` ile bütün kümede henüz yapılmadı |
 | T4 | _Üye 4 yazacak_ |
-| T5 | _Üye 2 yazacak_ |
+| T5 | **Geçti.** 1.000.000 kayıtta `ASK 10` ortalama 0,44 sn, en çok 0,57 sn (sınır 2 sn) |
 
 **T3 ön denemesi:** Ayrı bir Linux ortamında 3 düğümlü küme, tek kopya (`YERLESIM=basit`) ile çalıştırıldı. Kayıt eklenirken bir düğüm `kill -9` ile öldürülüp yeniden başlatıldı. `OK` almış 8.231 kaydın hepsi okunabildi. Bu deneme `R=2` ile yapılan asıl T3'ün yerine geçmiyor.
+
+**T5 ayrıntısı:** M1'deki bilgisayarda ve aynı 1.000.000 kayıtla, 1 koordinatör ve 1 düğüm (`-depo disk`) çalıştırıldı, `sahte-embedder` kullanıldı. `yuk sor -n 20 -k 10` komutu 3 kez çalıştırıldı, ortalamalar 450, 436 ve 435 ms çıktı. Kayıtlar `cmd/toplu-yukle` ile doğrudan düğümün dosyalarına yazıldığı için koordinatörün katalogunda yoklar. Bu yüzden bu test süreyi ölçüyor, sonuçların doğruluğunu ise `TestAraBellekDepoIleAyni` denetliyor.
+
+### Arama testleri (Çiğdem)
+
+5 testin 5'i geçti, `-race` ile de hata çıkmadı:
+
+| Test | Neyi deniyor |
+|---|---|
+| `TestAraBellekDepoIleAyni` | Sonuçlar hazır `BellekDepo` ile aynı mı (eşleme büyürken ve yeniden açılınca da) |
+| `TestAraSinirDurumlari` | Boş depo, `k` kayıt sayısından büyük, hatalı sorgu, kapalı depo |
+| `TestAraEsitSkor` | Skorlar eşitse küçük id önce geliyor mu |
+| `TestAraKaydetEszamanli` | Kayıt eklenirken 4 goroutine arama yapınca onaylanan kayıt bulunuyor mu |
+| `TestAraSirasindaKapat` | Arama sürerken depo kapatılırsa program çöküyor mu |
 
 ## 5. İş bölümü
 
 | Üye | Sorumlu olduğu kısım | Test ve ölçüm |
 |---|---|---|
 | Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2 |
-| _Üye 2_ | `disk.go`: `mmap` ile arama | T5, M1 |
+| Çiğdem | `arama.go`: `mmap` ile arama | T5, M1 |
 | _Üye 3_ | `yerlesim.go`: dağıtım ve sorgu | T1 |
 | _Üye 4_ | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T4, M3 |
 

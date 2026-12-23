@@ -45,7 +45,7 @@ package dugum
 // ─── KİM NEYİ YAZIYOR? (ödev metni, Tablo 11) ──────────────────────────────
 //
 //	Üye 1 (Kubra)  dosyaları açma, kurtarma, Kaydet, Getir   (5.1-5.3; A1, A2)   YAZILDI
-//	Üye 2          mmap ile Ara, eşlemenin büyütülmesi       (5.4; A3)           TODO
+//	Üye 2          mmap ile Ara, eşlemenin büyütülmesi       (5.4; A3)           YAZILDI (arama.go)
 //
 // ─── BU DOSYANIN GÖREVİ ────────────────────────────────────────────────────
 //
@@ -166,7 +166,7 @@ type DiskDepo struct {
 	bozuk     error                // nil değilse depo artık kayıt kabul etmemektedir
 	esitle    func(*os.File) error // fsync; yalnızca testler ve M2 ölçümü değiştirir
 
-	// TODO (Üye 2): mmap edilmiş bölge
+	esleme *esleme // Üye 2: vektor.dat'ın mmap edilmiş hâli (arama.go); mu korur
 }
 
 // AcDiskDepo, klasördeki dosyaları açmakta (yoksa oluşturmakta), kurtarma
@@ -182,8 +182,12 @@ func AcDiskDepo(klasor string) (*DiskDepo, error) {
 		d.Kapat()
 		return nil, err
 	}
-	// TODO (Üye 2): vektor.dat'ı burada mmap ile eşleyiniz. kurtar'dan SONRA
+	// Üye 2: vektor.dat burada mmap ile eşlenir (arama.go). kurtar'dan SONRA
 	// olmalıdır: dosyanın boyu artık tam olarak d.kayit × VektorKayitBoyu'dur.
+	if err := d.esle(); err != nil {
+		d.Kapat()
+		return nil, err
+	}
 	return d, nil
 }
 
@@ -202,7 +206,7 @@ func (d *DiskDepo) Kapat() error {
 	defer d.yazma.Unlock()
 	d.mu.Lock() // sürmekte olan Getir bitsin
 	defer d.mu.Unlock()
-	// TODO (Üye 2): munmap
+	d.eslemeyiKapat() // Üye 2: munmap (arama.go)
 	var hata error
 	for _, f := range []*os.File{d.metinDosya, d.vektorDosya} {
 		if f != nil {
@@ -487,7 +491,7 @@ func (d *DiskDepo) Kaydet(id uint64, metin string, v []byte) error {
 	// 3. Kayıt artık diskte. Şimdi Getir'e görünür yapılır. mu yalnızca burada,
 	// fsync'ler bittikten sonra ve kısa süre tutulur.
 	d.mu.Lock()
-	// TODO (Üye 2): eşlemeyi, yeni kaydı da kapsayacak biçimde burada büyütünüz.
+	// Üye 2: eşleme burada değil, gerektiğinde Ara'da büyütülür (arama.go, eslemeyiAl).
 	d.ofset[id] = d.metinSon // kayıt, eski sonun olduğu yerden başlar
 	d.kayit++
 	d.mu.Unlock()
@@ -595,8 +599,4 @@ func (d *DiskDepo) metinOku(ofset int64) (string, error) {
 
 // ═══ 5. ARAMA (Üye 2) ═══════════════════════════════════════════════════════
 
-// Ara, sorgu vektörüne en yakın k kaydı döndürecektir (ödev metni 5.4).
-func (d *DiskDepo) Ara(sorgu []float32, k int) ([]vektor.Sonuc, error) {
-	// TODO (Üye 2)
-	return nil, ErrYapilmadi
-}
+// Ara ve mmap eşlemesi arama.go dosyasındadır.
