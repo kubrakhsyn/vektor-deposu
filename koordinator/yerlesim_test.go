@@ -14,10 +14,10 @@ import (
 	"fmt"         // Sprintf
 	"net"         // Listen
 	"reflect"     // DeepEqual
-	"sync"        // WaitGroup
+	"sync"        // OnceFunc, WaitGroup
 	"sync/atomic" // Bool, Int64
 	"testing"     // T
-	"time"        // Now, Since, Sleep
+	"time"        // NewTicker, Now, Since, Sleep
 
 	"google.golang.org/grpc" // NewServer
 
@@ -69,6 +69,7 @@ type denemeKume struct {
 	y      *ShardYerlesim
 	depo   map[uint32]*denemeDepo
 	sunucu map[uint32]*grpc.Server
+	atisi  map[uint32]func() // düğümün kalp atışını durdurur
 }
 
 func kumeAc(t *testing.T, n, r int) *denemeKume {
@@ -83,13 +84,13 @@ func kumeAc(t *testing.T, n, r int) *denemeKume {
 		t.Fatal(err)
 	}
 	k := &denemeKume{t: t, kume: kume, y: y, depo: map[uint32]*denemeDepo{},
-		sunucu: map[uint32]*grpc.Server{}}
+		sunucu: map[uint32]*grpc.Server{}, atisi: map[uint32]func(){}}
 	for range n {
 		k.dugumEkle()
 	}
 	t.Cleanup(func() {
-		for _, s := range k.sunucu {
-			s.Stop()
+		for id := range k.sunucu {
+			k.oldur(id)
 		}
 	})
 	return k
@@ -111,15 +112,45 @@ func (k *denemeKume) dugumEkle() uint32 {
 		k.t.Fatal(err)
 	}
 	k.depo[c.DugumId], k.sunucu[c.DugumId] = d, s
+	k.atisi[c.DugumId] = k.kalpAtisiBaslat(c.DugumId, d)
 	return c.DugumId
 }
 
-// oldur, düğümün sunucusunu kapatıyor. Küme bunu hemen fark etmiyor: gerçekte de
-// kill -9'dan sonra düğüm 6 saniye daha CANLI görünür.
-func (k *denemeKume) oldur(id uint32) { k.sunucu[id].Stop() }
+// kalpAtisiBaslat, gerçek düğüm gibi düzenli kalp atışı gönderiyor. Yoksa 6 saniyeden
+// uzun süren testlerde bütün düğümler OLU sayılır. Dönen fonksiyon atışı durduruyor
+// ve son atışın bitmesini bekliyor; birden çok kez çağrılabilir.
+func (k *denemeKume) kalpAtisiBaslat(id uint32, d *denemeDepo) func() {
+	dur, bitti := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(bitti)
+		saat := time.NewTicker(time.Second)
+		defer saat.Stop()
+		for {
+			select {
+			case <-dur:
+				return
+			case <-saat.C:
+				k.kume.KalpAtisi(arkaplan, &kumepb.KalpAtisiIstek{DugumId: id, KayitSayisi: uint64(d.Sayi())})
+			}
+		}
+	}()
+	return sync.OnceFunc(func() {
+		close(dur)
+		<-bitti
+	})
+}
 
-// oluSay, düğümü 6 saniye beklemeden OLU yapıyor.
+// oldur, düğümün sunucusunu ve kalp atışını kapatıyor. Küme bunu hemen fark etmiyor:
+// gerçekte de kill -9'dan sonra düğüm 6 saniye daha CANLI görünür.
+func (k *denemeKume) oldur(id uint32) {
+	k.atisi[id]()
+	k.sunucu[id].Stop()
+}
+
+// oluSay, düğümü 6 saniye beklemeden OLU yapıyor. Kalp atışını da durduruyor, yoksa
+// sonraki atış düğümü yeniden CANLI yapardı.
 func (k *denemeKume) oluSay(id uint32) {
+	k.atisi[id]()
 	k.kume.mu.Lock()
 	k.kume.uyeler[id].Canli = false
 	k.kume.mu.Unlock()
