@@ -27,6 +27,13 @@ services:
     volumes:
       - koordinator-veri:/veri
       - ./:/kod:ro # kume.conf, veri/ ve scripts/ canlı olarak görülmektedir
+    # 7000 portu en son açılıyor; açıldıysa koordinatör düğümleri kabul etmeye hazırdır.
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "7000"]
+      start_period: 120s # model yüklenirken başarısız denemeler sayılmaz
+      start_interval: 1s # açılışta her saniye, sonra 10 saniyede bir denenir
+      interval: 10s
+      timeout: 3s
 
   # Depolama düğümleri. Kaç tane başlatılırsa o kadarı kümeye katılmaktadır.
   dugum:
@@ -35,6 +42,11 @@ services:
       target: dugum
     init: true
     cap_add: [SYS_PTRACE]
+    # Koordinatörden önce açılan düğüm onun adını çözemeyip kendi adresini 127.0.0.1
+    # olarak bildirebiliyor ve kayıt alamıyordu. Bu yüzden koordinatör beklenmektedir.
+    depends_on:
+      koordinator:
+        condition: service_healthy
     command: ["dugum", "-koordinator", "koordinator:7001", "-dinle", "0.0.0.0:7100",
               "-veri", "/veri/{ad}", "-depo", "${DEPO:-bellek}"]
     deploy:

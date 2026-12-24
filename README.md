@@ -145,15 +145,7 @@ Kayıtların diske yazılması için `.env` dosyasında `DEPO=disk` olmalı.
 
 Mac'te 7000 portunu AirPlay Alıcısı kullanıyor olabilir. Küme açılırken "address already in use" hatası çıkarsa Sistem Ayarları'ndan kapatılmalı.
 
-Bir düğüm koordinatörden önce açılırsa kendi adresini `127.0.0.1` olarak bildirebiliyor. `STATS` çıktısında `CANLI` görünüyor ama kayıt almıyor. Böyle olursa küme sırayla yeniden açılmalı (kayıtlar silinmez):
-
-```
-docker compose down
-docker compose up -d koordinator
-docker compose up -d
-```
-
-Son komuttan önce 5 saniye kadar beklenmeli.
+Düğümler, `docker-compose.yml` içindeki `healthcheck` ve `depends_on` ayarlarıyla koordinatör hazır olunca başlıyor. Bu ayardan önce, erken açılan bir düğüm adresini `127.0.0.1` olarak bildirip `STATS` çıktısında `CANLI` görünüyor ama kayıt almıyordu. Yine de `127.0.0.1` görünürse küme `docker compose down` ve `docker compose up -d` ile yeniden açılmalı (kayıtlar silinmez).
 
 Diske yazma testlerini çalıştırmak için (PowerShell):
 
