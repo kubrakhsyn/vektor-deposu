@@ -366,6 +366,33 @@ T4 (koordinatör kill -9, 5000 kayıt + yeni ADD):  GECTI
 
 **T5 ayrıntısı:** M1'deki bilgisayarda ve aynı 1.000.000 kayıtla, 1 koordinatör ve 1 düğüm (`-depo disk`) çalıştırıldı, `sahte-embedder` kullanıldı. `yuk sor -n 20 -k 10` komutu 3 kez çalıştırıldı, ortalamalar 450, 436 ve 435 ms çıktı. Kayıtlar `cmd/toplu-yukle` ile doğrudan düğümün dosyalarına yazıldığı için koordinatörün katalogunda yoklar. Bu yüzden bu test süreyi ölçüyor, sonuçların doğruluğunu ise `TestAraBellekDepoIleAyni` denetliyor.
 
+### Gerçek modelle soru testi
+
+T1–T5 `sahte-embedder` ile yapıldı. Bu testte ise gerçek embedding modeliyle (`model-embedder`) aramanın doğru cümleyi bulup bulmadığına bakıldı. Test, dört görevin hepsi tamamlanıp `main` dalında birleştirildikten sonra yapıldı.
+
+**Ortam:** Intel Core i5-10210U, 24 GB bellek, Windows 11 Pro, Docker Desktop 4.103.0. Küme tek bilgisayarda, 5 düğüm, `R=2`, `DEPO=disk` ve `YERLESIM=shard` ile çalıştı.
+
+```bash
+docker compose build
+docker compose up -d koordinator   # önce koordinatörün açılması beklenir
+docker compose up -d
+docker compose exec koordinator bash /kod/scripts/yukle.sh /kod/veri/ornek-masal.txt
+docker compose exec koordinator yuk soru-testi /kod/veri/ornek-sorular.txt
+```
+
+**Sonuç: 21 / 25.** Örnek masalın 50 cümlesi hatasız yüklendi. 21 soruda doğru cümle ilk 5 sonuç içinde geldi, bunların 18'inde 1. sıradaydı. Hazır `BellekDepo` için verilen sonuç da 21 / 25.
+
+İlk 5 sonuçta bulunamayan sorular:
+
+- Dağda yol gösteren hayvan hangisiydi?
+- Yaşlı kadın kahramana hangi armağanı verdi?
+- Edric Holt hangi silahı kullandı?
+- Dönüşü kutlamak için ne yakıldı?
+
+Bu dört soru, `ornek-sorular.txt` dosyasında embedding'in zorlandığı sorular olarak ayrılmış. Masaldan çok farklı kelimelerle soruldukları için `BellekDepo` ile de bulunamadıkları orada yazıyor.
+
+Test yalnızca `ASK` komutunu ölçüyor, dil modelinin `ANSWER` cevapları denenmedi.
+
 ### Arama testleri (Çiğdem)
 
 5 testin 5'i geçti, `-race` ile de hata çıkmadı:
