@@ -87,11 +87,42 @@ Yarım kalmış kayıtlar geçerli sonuçların yerini kapmasın diye her düğ�
 
 **Kilit.** Katalogu koruyan kilit yalnızca haritaya bakarken tutuluyor, ağdan cevap beklerken tutulmuyor. Yoksa yavaş bir düğüm bütün istemcileri bekletirdi.
 
-**Görev 4'e kalan.** Katalog şimdilik yalnızca bellekte, koordinatör kapanınca kayıtlar unutuluyor. Kalıcı `katalog.log` ve aynı id ile aynı anda gelen iki ADD'den yalnızca birinin kabul edilmesi 1.4'ün konusu.
+### 1.4 Katalog biçimi ve koordinatörün kurtarılması (Duru)
 
-### 1.4 Katalog biçimi ve koordinatörün kurtarılması (Üye 4)
+Kod: `koordinator/yerlesim.go` (6. bölüm), testler: `koordinator/katalog_test.go`, çökme testi: `scripts/cokme-testi.sh`
 
-> _Üye 4 yazacak._
+Katalog, hangi kaydın hangi düğümlerde olduğunu tutuyor. Önceden yalnızca bellekteydi, koordinatör kapanınca bütün kayıtlar unutuluyordu. Şimdi her kayıt `katalog.log` dosyasına da yazılıyor.
+
+**Dosya biçimi.** Kayıtlar arka arkaya duruyor, dosyaya yalnızca sona ekleme yapılıyor. Sayılar little-endian:
+
+| Alan | Boyut | Ne için |
+|---|---|---|
+| id | 8 bayt | Kaydın numarası |
+| adet | 4 bayt | Kaç düğümde kopyası var |
+| crc32 | 4 bayt | Kaydın diğer bütün baytlarının özeti |
+| düğüm kimlikleri | adet × 4 bayt | Kopyaların durduğu düğümler |
+
+`R=2` iken bir kayıt 24 bayt. Shard haritasını dosyaya yazmıyoruz, çünkü düğüm kimliklerinden yeniden hesaplanıyor (1.3). Düğüm kimliklerini ise her kayıtta saklıyoruz, çünkü yedek düğüm kullanıldıysa kaydın yeri haritadakinden farklı olabiliyor.
+
+**`OK` ne zaman veriliyor?** Sıra şöyle:
+
+1. `R` düğüm kaydı yazdığını onaylıyor.
+2. Kayıt `katalog.log` dosyasının sonuna yazılıyor, sonra `fsync` yapılıyor.
+3. Kayıt bellekteki kataloga ekleniyor ve istemciye `OK` gidiyor.
+
+Koordinatör 2. adım bitmeden ölürse düğümlerde kopyalar kalabilir. İstemci `OK` almamıştır, kayıt katalogda yoksa kopyalar da hiçbir cevapta görünmez.
+
+**Aynı id ile aynı anda gelen iki ADD.** Eklenmekte olan id'leri ayrı bir listede tutuyoruz. Gelen ADD, id'nin katalogda ya da bu listede olup olmadığına bakıyor, yoksa id'yi listeye ekliyor. Bakma ve ekleme aynı kilidin altında yapıldığı için iki istek birlikte geçemiyor. İkinci istek `ERROR VAR` alıyor. İlk ADD başarısız olursa id listeden çıkıyor ve yeniden denenebiliyor.
+
+**Koordinatörün kurtarılması.** Koordinatör açılırken `katalog.log` baştan okunuyor ve her kaydın CRC32 değeri kontrol ediliyor. Kayıt sonda yarım kalmışsa `ftruncate` ile kesiliyor. Bu kayda daha `OK` denmediği için verilen söz bozulmuyor.
+
+Bozuk yerden sonra sağlam bir kayıt varsa sebep yarım kalan yazma olamaz, dosyanın ortası bozulmuş demektir. O zaman hiçbir şey silinmiyor ve koordinatör hata verip açılmıyor. Oradan kesseydik `OK` verilmiş kayıtları da silerdik.
+
+Koordinatör yeni açıldığında düğümler ilk kalp atışına kadar `OLU` görünüyor. Bu birkaç saniyede ADD `ERROR YETERSIZ_KOPYA` alabilir.
+
+**İki kilit.** `yazma` kilidi `katalog.log` dosyasına aynı anda tek kaydın yazılmasını sağlıyor ve `fsync` boyunca tutuluyor. `mu` kilidi bellekteki katalogu koruyor ve çok kısa tutuluyor. Tek kilit olsaydı GET ve ASK her `fsync`'i beklerdi. Bunun bedeli, eşzamanlı ADD'lerin katalog yazarken sıraya girmesi.
+
+**Yazma hata verirse.** Yarım yazılan kısım geri siliniyor ve `OK` dönülmüyor. `fsync` hata verirse verinin diske inip inmediğini bilemiyoruz, bu yüzden koordinatör yeniden açılana kadar yeni kayıt almıyor.
 
 ## 2. Kurulum ve çalıştırma
 
@@ -109,6 +140,18 @@ docker compose up --build
 ```
 
 Kayıtların diske yazılması için `.env` dosyasında `DEPO=disk` olmalı.
+
+Mac'te 7000 portunu AirPlay Alıcısı kullanıyor olabilir. Küme açılırken "address already in use" hatası çıkarsa Sistem Ayarları'ndan kapatılmalı.
+
+Bir düğüm koordinatörden önce açılırsa kendi adresini `127.0.0.1` olarak bildirebiliyor. `STATS` çıktısında `CANLI` görünüyor ama kayıt almıyor. Böyle olursa küme sırayla yeniden açılmalı (kayıtlar silinmez):
+
+```
+docker compose down
+docker compose up -d koordinator
+docker compose up -d
+```
+
+Son komuttan önce 5 saniye kadar beklenmeli.
 
 Diske yazma testlerini çalıştırmak için (PowerShell):
 
@@ -167,9 +210,48 @@ Her denemede tek düğüme 2.000 kayıt yazıldı. Sonuçlar saniyedeki `Kaydet`
 
 **`fsync`'siz sürüm neden kabul edilemez?** Çünkü `OK` dediğimiz anda kayıt henüz diskte olmayabilir. Sadece program `kill -9` ile ölürse veri genelde kaybolmaz, işletim sisteminin belleğinde durur ve sonra diske yazılır. Ama elektrik kesilirse ya da işletim sistemi çökerse o bellek de gider ve `OK` verilmiş kayıtlar kaybolur. Bu yüzden `fsync`'siz sürüm sadece ölçümde kullanılıyor, asıl kodda `fsync` her zaman yapılıyor.
 
-### M3: `strace` ile sistem çağrısı sayıları (Üye 4)
+### M3: `strace` ile sistem çağrısı sayıları (Duru)
 
-> _Üye 4 yazacak._
+**Ortam:** MacBook Air 13 inç, Apple M5, 16 GB bellek, dahili Apple SSD, macOS 26.6.2, Docker Desktop 4.102.0
+
+**Komutlar:** Her tekrarda küme sıfırdan açıldı. İki düğüm kullandık, çünkü `R=2` olunca her kayıt iki düğüme de gidiyor ve izlenen düğüm 1.000 kaydın hepsini alıyor.
+
+```
+export EMBEDDER=sahte-embedder
+docker compose down -v
+docker compose up -d koordinator
+sleep 5
+docker compose up -d --scale dugum=2 koordinator dugum
+sleep 10
+bash scripts/strace-dugum.sh 1 bash -c "yuk ekle -n 1000 -es 1 && yuk sor -n 100 -k 10"
+```
+
+`strace -c -f`, düğüm 1 bu 1.000 ADD ve 100 ASK'ı işlerken çalıştı. En çok yapılan çağrılar ve sayıları:
+
+| Çağrı | 1. tekrar | 2. tekrar | 3. tekrar | Ortalama |
+|---|---|---|---|---|
+| `futex` | 17.919 | 17.949 | 17.838 | **17.902** |
+| `nanosleep` | 13.795 | 14.115 | 13.744 | **13.885** |
+| `epoll_pwait` | 10.871 | 10.842 | 10.915 | **10.876** |
+| `read` | 9.436 | 9.435 | 9.478 | **9.450** |
+| `pread64` | 8.003 | 8.003 | 8.003 | **8.003** |
+| `write` | 6.999 | 7.018 | 7.030 | **7.016** |
+| `fsync` | 2.000 | 2.000 | 2.000 | **2.000** |
+| `mmap` | 25 | 20 | 21 | **22** |
+| Bütün çağrılar | 69.649 | 70.070 | 69.638 | **69.786** |
+
+**Yorum:** Önce bizim kodumuzun yaptığı çağrılar:
+
+- **`fsync` tam 2.000:** Her `Kaydet` iki kez `fsync` yapıyor, biri `metin.dat` biri `vektor.dat` için. 1.000 × 2 = 2.000.
+- **`write` yaklaşık 7.000:** 2.000 tanesi bu iki dosyaya yazma. Kalan 5.000 kadarı ağa yazma, yani gRPC trafiği.
+- **`pread64` yaklaşık 8.000:** Bir metni okumak iki `pread64` ediyor, biri başlık biri metin için. Koordinatör her ADD'den sonra metni geri okuyup kontrol ediyor (1.3), bu 1.000 × 2 = 2.000 çağrı. Her aramada düğümden `k + 20 = 30` sonuç isteniyor, bu da 100 × 30 × 2 = 6.000 çağrı.
+- **`mmap` çok az:** `vektor.dat` bir kez belleğe eşleniyor, aramalar dosyayı sistem çağrısı yapmadan okuyor. Bu yüzden 100 arama `vektor.dat` için hiç `read` yapmıyor.
+
+Listenin başındaki çağrılar ise Go'nun çalışma ortamından geliyor. `futex` thread'leri uyutup uyandırıyor, `nanosleep` Go'nun arka plandaki kısa beklemeleri, `epoll_pwait` de ağdan veri gelmesini bekleme. `read` çağrıları da ağdan okuma. Yaklaşık yarısı (4.561) "şu an veri yok" (`EAGAIN`) hatasıyla dönüyor. Bu bir arıza değil, Go bağlantıları beklemesiz okuyor, veri yoksa `epoll` ile bekliyor.
+
+Bizim çağrılarımızın sayısı üç tekrarda neredeyse aynı, çünkü yapılan iş aynı. `futex` ve `nanosleep` sayıları zamanlamaya bağlı olduğu için biraz oynuyor.
+
+`strace` altında hız ortalama 472 ADD/sn ve 325 ASK/sn çıktı. `strace` her çağrıda programı durdurduğu için bu sayılar gerçek hızı göstermiyor.
 
 ## 4. Test sonuçları
 
@@ -206,9 +288,9 @@ fsync(vektor.dat) = 0
 | Test | Durum |
 |---|---|
 | T1 | **Geçti.** 10.000 ADD'nin hepsi `OK`, düğüm başına 3.889 ile 4.137 kayıt (sınır 3.200 ile 4.800) |
-| T2 | _Üye 4 yazacak_ |
-| T3 | Düğüm tarafı denendi (aşağıda). `R=2` ile bütün kümede henüz yapılmadı |
-| T4 | _Üye 4 yazacak_ |
+| T2 | **Geçti.** Bir düğüm ölüyken 10.000 GET doğru, 20 sorunun `ASK 10` sonuçları aynı |
+| T3 | **Geçti.** Yük altında bir düğüm öldürülüp yeniden başlatıldı, `OK` almış 10.615 kaydın hepsi okundu |
+| T4 | **Geçti.** Koordinatör öldürülüp yeniden başlatıldı, 5.819 kaydın hepsi okundu, yeni ADD'ler çalıştı |
 | T5 | **Geçti.** 1.000.000 kayıtta `ASK 10` ortalama 0,44 sn, en çok 0,57 sn (sınır 2 sn) |
 
 **T1 ayrıntısı:** `R=2`, 5 düğüm, diske yazma (`-depo disk`), `sahte-embedder` ve `YERLESIM=shard` ile yapıldı. Windows'ta Docker Desktop kullanıldı. Koordinatör ve düğümler tek konteynerin içinde ayrı process'ler olarak çalıştı (`scripts/yerel-kume.sh`). Komut (PowerShell):
@@ -240,7 +322,47 @@ Dağılım hesabı: her kayıt 2 kopya olduğu için toplam 20.000 kopya var, d�
 
 En büyük fark %3,4, izin verilen %20. `TOPLAM` satırı kopyaları ayrı saymadığı için 10.000 yazıyor.
 
-**T3 ön denemesi:** Ayrı bir Linux ortamında 3 düğümlü küme, tek kopya (`YERLESIM=basit`) ile çalıştırıldı. Kayıt eklenirken bir düğüm `kill -9` ile öldürülüp yeniden başlatıldı. `OK` almış 8.231 kaydın hepsi okunabildi. Bu deneme `R=2` ile yapılan asıl T3'ün yerine geçmiyor.
+**T2, T3 ve T4 ayrıntısı (Duru):** M3'teki bilgisayarda yapıldı. Küme 5 düğüm, `R=2`, `DEPO=disk`, `YERLESIM=shard` ve `sahte-embedder` ile, her düğüm ayrı konteynerde çalıştı. Komut:
+
+```
+bash scripts/cokme-testi.sh
+```
+
+Script kendi kümesini açıyor, üç senaryoyu sırayla çalıştırıyor ve bitince kümeyi siliyor. Asıl kümenin kayıtlarına dokunmuyor. Çıktısı:
+
+```
+Çökme testi (docker): 5 düğüm, R=2, disk, sahte-embedder
+  12:51:35 küme açılıyor (ilk seferde birkaç dakika sürebilir)
+  12:51:42 T2: 10000 kayıt ekleniyor
+           DUGUM 1 172.18.0.3:7100 CANLI 4053
+           DUGUM 2 172.18.0.4:7100 CANLI 3965
+           DUGUM 3 172.18.0.5:7100 CANLI 3843
+           DUGUM 4 172.18.0.6:7100 CANLI 4017
+           DUGUM 5 172.18.0.7:7100 CANLI 4122
+           TOPLAM 10000
+  12:51:52 T2: dugum-5 kill -9 ile öldürülüyor
+  12:51:54 T2: 10000 kayıt okunuyor
+  12:51:59 T3: ADD yükü başlıyor
+  12:51:59 T3: yük sürerken dugum-1 kill -9 ile öldürülüyor
+  12:52:06 T3: dugum-1 yeniden başlatılıyor (yük sürüyor)
+  12:52:07 T3: 10615 ADD OK aldı, 0 ADD hata aldı; OK alanlar okunuyor
+  12:52:08 T3: geri dönen düğümün kopyaları için dugum-2 öldürülüp yeniden okunuyor
+  12:52:15 T4: 5000 kayıt ekleniyor
+  12:52:19 T4: yük sürerken koordinatör kill -9 ile öldürülüyor
+  12:52:22 T4: koordinatör döndü; 5000 + 819 kayıt okunuyor
+
+T2 (1 düğüm kill -9, 10000 GET + 20 ASK):  GECTI
+T3 (yük altında kill -9 ve yeniden başlatma):  GECTI
+T4 (koordinatör kill -9, 5000 kayıt + yeni ADD):  GECTI
+```
+
+- **T2:** Aynı 20 soru üç kez soruldu: düğüm ölmeden önce, öldükten hemen sonra ve düğüm `OLU` sayıldıktan sonra. Sonuçlar üçünde de aynı çıktı.
+- **T3:** Düğüm geri döndükten sonra başka bir düğüm de öldürülüp bütün kayıtlar yeniden okundu. Böylece geri dönen düğümdeki kopyalar da denenmiş oldu.
+- **T4:** 5.000 kayıttan sonra koordinatör, yeni kayıtlar eklenirken öldürüldü. O sırada `OK` almış 819 kayıt da okundu. Ardından 500 yeni ADD'nin hepsi `OK` aldı.
+
+İlk denemede T2 kalmıştı. Bir düğüm koordinatörden önce açılıp adresini `127.0.0.1` olarak bildirmişti ve cevaplar `5/5` yerine `4/5` geliyordu. Script artık önce koordinatörün açılmasını bekliyor. Yukarıdaki sonuçlar bu düzeltmeden sonra alındı.
+
+**T3 ön denemesi (düğüm tarafı):** Ayrı bir Linux ortamında 3 düğümlü küme, tek kopya (`YERLESIM=basit`) ile çalıştırıldı. Kayıt eklenirken bir düğüm `kill -9` ile öldürülüp yeniden başlatıldı. `OK` almış 8.231 kaydın hepsi okunabildi. `R=2` ile yapılan asıl T3 yukarıda.
 
 **T5 ayrıntısı:** M1'deki bilgisayarda ve aynı 1.000.000 kayıtla, 1 koordinatör ve 1 düğüm (`-depo disk`) çalıştırıldı, `sahte-embedder` kullanıldı. `yuk sor -n 20 -k 10` komutu 3 kez çalıştırıldı, ortalamalar 450, 436 ve 435 ms çıktı. Kayıtlar `cmd/toplu-yukle` ile doğrudan düğümün dosyalarına yazıldığı için koordinatörün katalogunda yoklar. Bu yüzden bu test süreyi ölçüyor, sonuçların doğruluğunu ise `TestAraBellekDepoIleAyni` denetliyor.
 
@@ -276,6 +398,25 @@ docker run --rm -v "${PWD}:/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 | `TestDugumOlunceAyniCevap` | Bir düğüm ölünce GET ve ASK sonuçları aynı kalıyor mu |
 | `TestDonmusDugum` | Cevap vermeyen düğüm GET ve ASK'ı zaman aşımından fazla bekletiyor mu |
 
+### Katalog testleri (Duru)
+
+T2–T4'ün yapıldığı bilgisayarda `koordinator` klasöründeki testlerin hepsi geçti (13 dağıtım ve sorgu, 8 katalog testi). Komut (Mac):
+
+```
+docker run --rm -v "$(pwd):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest test ./koordinator/
+```
+
+| Test | Neyi deniyor |
+|---|---|
+| `TestEszamanliAyniId` | 16 istemci aynı id'yi aynı anda ekleyince yalnızca biri mi `OK` alıyor |
+| `TestKatalogBicimi` | Dosyadaki baytlar 1.4'teki biçimle aynı mı |
+| `TestFsyncOKdenOnce` | `fsync` bitmeden kayıt görünmüyor ve GET beklemiyor mu |
+| `TestFsyncHatasi` | `fsync` hata verirse `OK` dönmüyor ve yeni kayıt alınmıyor mu |
+| `TestKatalogGeriGelir` | Koordinatör yeniden açılınca 1.000 kayıt geri geliyor mu |
+| `TestYarimSonKayit` | Son kayıt farklı baytlarda yarıda kalınca yalnızca o mu kesiliyor |
+| `TestBozukSonKayit` | Son kaydın bir baytı değişince CRC bunu yakalıyor mu |
+| `TestOrtadaBozulmaSilinmez` | Dosyanın ortası bozuksa hiçbir şey silinmeden hata mı veriliyor |
+
 ## 5. İş bölümü
 
 | Üye | Sorumlu olduğu kısım | Test ve ölçüm |
@@ -283,7 +424,7 @@ docker run --rm -v "${PWD}:/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 | Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2 |
 | Çiğdem | `arama.go`: `mmap` ile arama | T5, M1 |
 | Deniz | `yerlesim.go`: dağıtım ve sorgu | T1 |
-| _Üye 4_ | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T4, M3 |
+| Duru | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T3 (bütün küme), T4, M3 |
 
 ---
 
