@@ -67,7 +67,7 @@ package dugum
 //	  Sayi, Kapat     kayıt sayısı; dosyaları kapatma
 //	Yardımcı olarak ekledik:
 //	  dosyalariAc     metin.dat ve vektor.dat'ı açar, yoksa oluşturur
-//	  kurtar          açılışta dosyaları tarar, yarım kalan kaydı keser
+//	  kurtar          açılışta dosyaları tarar, yarım kalan kaydı keser, kalanı fsync eder
 //	  metinleriTara   kurtar'ın 1. adımı: metin.dat'ı CRC ile doğrular
 //	  idleriDogrula   kurtar'ın son denetimi: iki dosyadaki id'leri karşılaştırır
 //	  ekle, geriAl    sona yazıp fsync etme; yarıda kalan yazmayı silme
@@ -323,7 +323,36 @@ func (d *DiskDepo) kurtar() error {
 		return err
 	}
 
-	// 4. adım: bellekteki id → ofset haritası. Diskte ayrıca saklanmaz, her
+	// 4. adım: kalan kayıtları fsync et. (SONRADAN DÜZELTİLDİ)
+	//
+	// ÖNCE NASILDI? fsync yalnızca dosyanın sonu kesildiyse (kes içinde)
+	// yapılıyordu. Kesilecek bir şey yoksa "dosyada tam duran kayıt zaten
+	// disktedir" diye varsaymış oluyorduk. Yanlıştı: dosyadan okuyabildiğimiz bayt
+	// diskte değil, yalnızca sayfa önbelleğinde (RAM) olabilir.
+	//
+	// HANGİ DURUMDA SORUN ÇIKARDI?
+	//   a. Kaydet vektörü write ile yazdı, fsync'ten ÖNCE kill -9 geldi. Çekirdek
+	//      ölmediği için baytlar sayfa önbelleğinde durur.
+	//   b. Düğüm yeniden açıldı, son kayıt tam göründü ve kabul edildi.
+	//   c. Koordinatör aynı id'yi yeniden gönderdi. Kaydet, id haritada olduğu
+	//      için yazmadan ve fsync etmeden nil döndü.
+	//   d. Hemen ardından elektrik kesilseydi, onaylanmış kayıt kaybolabilirdi.
+	//
+	// ŞİMDİ: haritaya giren her kayıt önce fsync edilir, yani Kaydet'in "haritadaki
+	// her kayıt fsync edilmiştir" varsayımı açılıştan sonra da doğrudur. Bedeli
+	// Kaydet başına değil, açılış başına iki fsync'tir. fsync kesmeden SONRA
+	// yapıldığı için yeni dosya boyunu da kalıcı yapar.
+	//
+	// Açık olan dosya vektor.dat'tı: vektör, ancak metnin fsync'i bitince yazılır.
+	// metin.dat'ı da fsync ediyoruz ki doğruluk bu sıraya bağlı kalmasın.
+	// fsync hata verirse kayıtlara güvenilemez, düğüm açılmaz.
+	for _, f := range []*os.File{d.metinDosya, d.vektorDosya} {
+		if err := d.esitle(f); err != nil {
+			return fmt.Errorf("kurtarma: %s fsync edilemedi: %w", f.Name(), err)
+		}
+	}
+
+	// 5. adım: bellekteki id → ofset haritası. Diskte ayrıca saklanmaz, her
 	// açılışta metin.dat'tan yeniden kurulur; böylece "harita ile dosya
 	// uyuşmuyor" diye bir hata türü hiç oluşmaz.
 	for _, k := range kayitlar[:n] {
@@ -416,15 +445,13 @@ func (d *DiskDepo) idleriDogrula(kayitlar []metinKaydi) error {
 }
 
 // kes, dosyayı ftruncate ile yeniBoy'a indirmektedir. Zaten o boydaysa dokunmaz.
+// Yeni boyu kalıcı yapan fsync burada değil, kurtar'ın 4. adımındadır.
 func (d *DiskDepo) kes(f *os.File, eskiBoy, yeniBoy int64) error {
 	if eskiBoy == yeniBoy {
 		return nil
 	}
 	log.Printf("kurtarma: %s sonundan %d bayt kesiliyor (%d → %d)", f.Name(), eskiBoy-yeniBoy, eskiBoy, yeniBoy)
-	if err := f.Truncate(yeniBoy); err != nil {
-		return err
-	}
-	return d.esitle(f) // yeni boyut da kalıcı olsun
+	return f.Truncate(yeniBoy)
 }
 
 func boyut(f *os.File) (int64, error) {
