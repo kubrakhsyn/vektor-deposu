@@ -294,6 +294,57 @@ func TestFsyncHatasi(t *testing.T) {
 	}
 }
 
+// Kurtarma, kabul ettiği kayıtları fsync etmeli. Düğüm write ile fsync arasında
+// öldüyse son kayıt tam görünür ama yalnızca sayfa önbelleğinde olabilir. Elektrik
+// kesintisini testte yapamayız; bunun yerine fsync'in çağrıldığını, kesmeden SONRA
+// çağrıldığını ve hata verirse deponun açılmadığını denetliyoruz.
+func TestKurtarmaFsyncEder(t *testing.T) {
+	k := t.TempDir()
+	d := ac(t, k)
+	yaz(t, d, 1, 2)
+	d.Kapat()
+	m, v := oku(t, k, "metin.dat"), oku(t, k, "vektor.dat")
+
+	// kurtar'ı, fsync'i izleyen bir esitle ile çalıştırır. Dönen harita: dosya adı →
+	// son fsync anındaki dosya boyu.
+	kurtar := func(hatali string) (map[string]int64, error) {
+		boylar := map[string]int64{}
+		d := &DiskDepo{klasor: k, ofset: map[uint64]int64{}, esitle: func(f *os.File) error {
+			ad := filepath.Base(f.Name())
+			if ad == hatali {
+				return errors.New("yapay disk hatası")
+			}
+			b, err := boyut(f)
+			boylar[ad] = b
+			return errors.Join(err, f.Sync())
+		}}
+		defer d.Kapat()
+		if err := d.dosyalariAc(); err != nil {
+			t.Fatal(err)
+		}
+		return boylar, d.kurtar()
+	}
+
+	for ad, ek := range map[string]int{"kesilecek bir şey yok": 0, "vektör yarım": 100} {
+		t.Run(ad, func(t *testing.T) {
+			dosyaYaz(t, k, "metin.dat", m)
+			dosyaYaz(t, k, "vektor.dat", append(bytes.Clone(v), make([]byte, ek)...))
+			boylar, err := kurtar("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if boylar["metin.dat"] != int64(len(m)) || boylar["vektor.dat"] != int64(len(v)) {
+				t.Errorf("fsync anındaki boylar %v; beklenen metin.dat %d, vektor.dat %d", boylar, len(m), len(v))
+			}
+		})
+	}
+	for _, ad := range []string{"metin.dat", "vektor.dat"} {
+		if _, err := kurtar(ad); err == nil {
+			t.Errorf("%s fsync edilemediği hâlde kurtarma başarılı sayıldı", ad)
+		}
+	}
+}
+
 // ─── gerçek kill -9 (T3, düğüm tarafı) ───
 
 const cocukOrtami = "DISKDEPO_COCUK"

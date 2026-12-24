@@ -35,6 +35,8 @@ Kayıtlar sırayla yazıldığı için bir çökme en fazla **bir kayıtlık** f
 
 Bir istisna var: `metin.dat` dosyasının sadece son kaydı bozulmuşsa o kayıt, vektörü tam olsa bile siliniyor. Bu kayda `OK` verilmiş olabilir. Ödev sondaki bozuk kaydın kesilmesini istediği için böyle yaptık. `R=2` olduğunda kaydın diğer kopyası başka bir düğümde duruyor olacak.
 
+**Kalan kayıtlar açılışta `fsync` ediliyor.** İlk sürümde `fsync` sadece dosyanın sonu kesildiyse yapılıyordu, son kayıt tam görünüyorsa diskte olduğunu varsaymış oluyorduk. Ama düğüm `write` ile `fsync` arasında `kill -9` ile ölürse kayıt tam görünür, oysa sadece işletim sisteminin belleğinde olabilir. Koordinatör aynı id'yi tekrar gönderince düğüm "zaten var" deyip onay veriyordu. Hemen ardından elektrik kesilseydi onaylanmış kayıt kaybolabilirdi. Artık düğüm kayıtları kabul etmeden önce iki dosyayı da `fsync` ediyor. Bu, kayıt hızını etkilemiyor, sadece her açılışta iki `fsync` ekliyor.
+
 **İki kilit kullanıyoruz.** `yazma` kilidi aynı anda tek kaydın dosyalara yazılmasını sağlıyor. `mu` kilidi ise bellekteki haritayı koruyor ve çok kısa tutuluyor. Tek kilit olsaydı her `fsync` sırasında okumalar da beklerdi.
 
 **Yazma hata verirse.** Örneğin disk dolarsa yarım kalan kısım geri siliniyor. `fsync` hata verirse verinin ne kadarının diske indiğini bilemiyoruz, bu yüzden düğüm yeniden açılana kadar yeni kayıt kabul etmiyor.
@@ -257,7 +259,7 @@ Bizim çağrılarımızın sayısı üç tekrarda neredeyse aynı, çünkü yap�
 
 ### Diske yazma ve kurtarma testleri (Kubra)
 
-Yukarıdaki bilgisayarda 11 testin 11'i geçti. Önemli olanlar:
+Yukarıdaki bilgisayarda 12 testin 12'si geçti. Önemli olanlar:
 
 | Test | Neyi deniyor |
 |---|---|
