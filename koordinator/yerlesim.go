@@ -1,14 +1,18 @@
 package koordinator
 
 import (
-	"context" // Context, WithTimeout
-	"errors"  // New
-	"fmt"     // Errorf
-	"log"     // Printf
-	"slices"  // Contains
-	"sort"    // Slice
-	"sync"    // RWMutex, WaitGroup
-	"time"    // Second
+	"context"         // Context, WithTimeout
+	"encoding/binary" // LittleEndian
+	"errors"          // New
+	"fmt"             // Errorf
+	"hash/crc32"      // ChecksumIEEE, Update
+	"log"             // Printf
+	"os"              // OpenFile, Open, ReadFile
+	"path/filepath"   // Join
+	"slices"          // Contains, Clone
+	"sort"            // Slice
+	"sync"            // Mutex, RWMutex, WaitGroup
+	"time"            // Second
 
 	"vektordeposu/kumepb" // KaydetIstek, GetirIstek, AraIstek
 	"vektordeposu/vektor" // Sonuc, EnIyiK
@@ -86,7 +90,7 @@ var (
 //  3. Ekle:  kaydı R düğüme paralel yazma, yedek düğüm    (Görev 3)
 //  4. Getir: kopyaları sırayla deneme                     (Görev 3)
 //  5. Sor:   bütün düğümlere paralel sorma, birleştirme   (Görev 3)
-//  6. Katalog: şimdilik yalnızca bellekte                 (TODO, Görev 4)
+//  6. Katalog: katalog.log, eşzamanlı ADD, kurtarma       (Görev 4)
 //
 // Diğer dosyalarla bağı:
 //   - sunucu.go       ADD → Ekle, GET → Getir, ASK/ANSWER → Sor, STATS → Toplam
@@ -126,6 +130,21 @@ type ShardYerlesim struct {
 	// cevap beklerken tutmuyoruz. Yoksa yavaş bir düğüm herkesi bekletirdi.
 	mu      sync.RWMutex
 	katalog map[uint64][]uint32
+
+	// Aşağıdakiler Görev 4'ün alanları (6. bölüm).
+
+	// suren: şu anda eklenmekte olan id'ler. Aynı id için gelen ikinci ADD
+	// buraya bakıp geri çevrilir. Bunu da mu korur.
+	suren map[uint64]bool
+
+	// yazma: katalog.log'a aynı anda tek goroutine yazsın diye. fsync boyunca
+	// tutulur. mu'dan ayrı, yoksa her fsync sırasında GET ve ASK de beklerdi.
+	// İkisi birden gerekirse sıra hep yazma → mu.
+	yazma  sync.Mutex
+	dosya  *os.File             // katalog.log
+	son    int64                // son sağlam kaydın bittiği bayt
+	bozuk  error                // nil değilse kataloga artık yazılmaz
+	esitle func(*os.File) error // fsync; yalnızca testler değiştirir
 }
 
 // YeniShardYerlesim, katalogu diskten yükleyip yerleşimi hazırlamaktadır.
@@ -133,7 +152,11 @@ func YeniShardYerlesim(kume *Kume, kopya int, veri string) (*ShardYerlesim, erro
 	if kopya < 1 {
 		return nil, fmt.Errorf("KOPYA en az 1 olmalıdır, verilen: %d", kopya)
 	}
-	y := &ShardYerlesim{kume: kume, kopya: kopya, veri: veri, katalog: map[uint64][]uint32{}}
+	if kopya > enCokKopya {
+		return nil, fmt.Errorf("KOPYA en çok %d olabilir, verilen: %d", enCokKopya, kopya)
+	}
+	y := &ShardYerlesim{kume: kume, kopya: kopya, veri: veri, katalog: map[uint64][]uint32{},
+		suren: map[uint64]bool{}, esitle: (*os.File).Sync}
 	if err := y.katalogYukle(); err != nil {
 		return nil, err
 	}
@@ -388,46 +411,225 @@ func (y *ShardYerlesim) Sor(ctx context.Context, v []byte, k int) ([]vektor.Sonu
 	return vektor.EnIyiK(hepsi, k), cevapVeren, len(canlilar), nil
 }
 
-// ==================== 6. Katalog (TODO, Görev 4) ====================
+// ==================== 6. Katalog (Görev 4) ====================
 //
-// Aşağıdaki fonksiyonlar GEÇİCİDİR. Katalog şimdilik yalnızca bellekte, yani
-// koordinatör yeniden başlayınca kayıtlar unutulur ve "OK bir sözdür" kuralı
-// henüz tam sağlanmaz. Görev 4 bu fonksiyonların içini dolduracak. Ekle, Getir
-// ve Sor'un değişmesi gerekmiyor.
+// Ne eksikti? Katalog yalnızca bellekteydi. Koordinatör kapanınca hangi kaydın
+// hangi düğümde olduğu unutuluyordu. Aynı id'yi aynı anda ekleyen iki istemcinin
+// ikisi de OK alabiliyordu.
+//
+// Ne yazdık?
+//
+//	katalogYukle   açılışta katalog.log'u okur, sondaki yarım kaydı keser
+//	katalogAyir    id kayıtlıysa ya da şu anda ekleniyorsa ErrVar döner
+//	katalogBirak   ayrılan id'yi serbest bırakır
+//	katalogEkle    katalog.log'a yazar → fsync → belleğe ekler
+//
+// Bir ADD'nin yolu (Ekle, 3. bölüm):
+//
+//	katalogAyir → R düğüme Kaydet → katalogEkle → OK
+//	                                     └ hata olsa da en sonda katalogBirak
+//
+// DOSYA BİÇİMİ. Kayıtlar arka arkaya durur, sayılar little-endian'dır:
+//
+//	[id: uint64][adet: uint32][crc32: uint32][adet × düğüm kimliği: uint32]
+//
+// R=2 iken bir kayıt 16 + 2×4 = 24 bayttır. crc32, kendisi dışındaki bütün
+// baytları kapsar. Yarım yazılmış ya da bozulmuş kaydı bununla anlıyoruz.
+//
+// Shard haritasını dosyaya yazmıyoruz: aynı düğüm kimliklerinden her zaman aynı
+// harita hesaplanıyor (2. bölüm), kimlikler de uyeler.txt'de duruyor. Kaydın
+// gerçekte yazıldığı düğümler ise haritadakinden farklı olabilir (yedek düğüm
+// kullanılmışsa). Onları bu yüzden her kayıtta saklıyoruz.
 
-// katalogYukle, açılışta bir kez çağrılır.
+const (
+	katalogBaslikBoyu = 8 + 4 + 4 // id + adet + crc32
+
+	// enCokKopya, bir kayıtta en fazla kaç düğüm olabileceğidir. Bozuk bir
+	// başlıkta adet alanı milyarlar okunabilir, bu sınır onu yakalar.
+	enCokKopya = 255
+)
+
+// katalogKodla, bir kaydı dosyadaki baytlarına çevirir. Bütün kayıt tek dilimde
+// olduğu için tek write yeterli oluyor.
+func katalogKodla(id uint64, dugumler []uint32) []byte {
+	b := make([]byte, katalogBaslikBoyu, katalogBaslikBoyu+4*len(dugumler))
+	binary.LittleEndian.PutUint64(b[0:], id)
+	binary.LittleEndian.PutUint32(b[8:], uint32(len(dugumler)))
+	for _, d := range dugumler {
+		b = binary.LittleEndian.AppendUint32(b, d)
+	}
+	binary.LittleEndian.PutUint32(b[12:], katalogCRC(b))
+	return b
+}
+
+// katalogCRC, kaydın crc32 alanı (12-15. baytlar) dışındaki baytlarını özetler.
+func katalogCRC(kayit []byte) uint32 {
+	return crc32.Update(crc32.ChecksumIEEE(kayit[:12]), crc32.IEEETable, kayit[katalogBaslikBoyu:])
+}
+
+// katalogCoz, b'nin başındaki kaydı çözer. boy, kaydın bayt uzunluğudur. Kayıt
+// yarım ya da bozuksa saglam=false döner.
+func katalogCoz(b []byte) (id uint64, dugumler []uint32, boy int, saglam bool) {
+	if len(b) < katalogBaslikBoyu {
+		return 0, nil, 0, false // başlık yarım
+	}
+	adet := binary.LittleEndian.Uint32(b[8:])
+	if adet == 0 || adet > enCokKopya {
+		return 0, nil, 0, false
+	}
+	boy = katalogBaslikBoyu + 4*int(adet)
+	if len(b) < boy {
+		return 0, nil, 0, false // düğüm listesi yarım
+	}
+	if katalogCRC(b[:boy]) != binary.LittleEndian.Uint32(b[12:]) {
+		return 0, nil, 0, false // baytlar değişmiş
+	}
+	for i := range int(adet) {
+		dugumler = append(dugumler, binary.LittleEndian.Uint32(b[katalogBaslikBoyu+4*i:]))
+	}
+	return binary.LittleEndian.Uint64(b), dugumler, boy, true
+}
+
+// katalogYukle, açılışta bir kez çağrılır (YeniShardYerlesim). katalog.log'u
+// açar, y.katalog'u doldurur ve yarım kalan son kaydı keser.
 //
-// TODO (Görev 4): y.veri klasöründeki katalog.log'u okuyup y.katalog'u doldur,
-// sondaki yarım kaydı kes.
+// Son kayıt neden yarım kalabilir? Koordinatör tam write ya da fsync sırasında
+// ölmüş olabilir. O kayda henüz OK denmedi, kesmek sözümüzü bozmaz.
+//
+// Bozuk yerden SONRA sağlam bir kayıt varsa sebep yarım kalan yazma olamaz, çünkü
+// her zaman sona ekliyoruz. Dosyanın ortası bozulmuş demektir. Orada kesmek OK
+// verilmiş kayıtları silerdi. Bu yüzden hiçbir şey silmeden hata dönüyoruz ve
+// koordinatör açılmıyor. Kubra'nın disk.go'da izlediği kural da aynı.
 func (y *ShardYerlesim) katalogYukle() error {
-	log.Printf("UYARI: katalog yalnızca bellekte, koordinatör kapanınca kayıtlar unutulur (Görev 4 yazılmadı)")
+	// O_APPEND: her write, dosyanın o anki sonuna yapılır.
+	yol := filepath.Join(y.veri, "katalog.log")
+	f, err := os.OpenFile(yol, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := y.katalogOku(f, yol); err != nil {
+		f.Close()
+		return err
+	}
+	y.dosya = f
+	log.Printf("katalog: %d kayıt %s dosyasından yüklendi", len(y.katalog), yol)
 	return nil
 }
 
-// katalogAyir, Ekle'nin başında çağrılır. id kayıtlıysa ErrVar döner.
+// katalogOku, katalogYukle'nin asıl işidir. Ayrı olmasının nedeni, hata çıkarsa
+// dosyanın tek bir yerde kapatılması.
+func (y *ShardYerlesim) katalogOku(f *os.File, yol string) error {
+	// Dosyanın adı, bulunduğu klasörde yazılıdır. Dosya yeni oluşturulduysa adının
+	// da kalıcı olması için klasörü fsync ediyoruz.
+	k, err := os.Open(y.veri)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if err := k.Sync(); err != nil {
+		return err
+	}
+
+	// Kayıt başına 24 bayt: 1.000.000 kayıt 24 MB eder, tamamını okuyabiliriz.
+	b, err := os.ReadFile(yol)
+	if err != nil {
+		return err
+	}
+	ofset := 0
+	for ofset < len(b) {
+		id, dugumler, boy, saglam := katalogCoz(b[ofset:])
+		if !saglam {
+			break
+		}
+		if _, var_ := y.katalog[id]; var_ {
+			return fmt.Errorf("%s: id %d iki kez var (hiçbir şey silinmedi)", yol, id)
+		}
+		y.katalog[id] = dugumler
+		ofset += boy
+	}
+
+	if ofset < len(b) {
+		// Bozuk yerden sonra sağlam kayıt var mı? Sonraki kaydın nerede başladığını
+		// bilemediğimiz için her baytı deniyoruz.
+		for i := ofset + 1; i < len(b); i++ {
+			if _, _, _, saglam := katalogCoz(b[i:]); saglam {
+				return fmt.Errorf("%s: %d. bayttaki kayıt bozuk ama arkasında sağlam kayıt var, "+
+					"dosyanın ortası bozulmuş (hiçbir şey silinmedi)", yol, ofset)
+			}
+		}
+		log.Printf("katalog: sondaki yarım kayıt kesiliyor (%d → %d bayt)", len(b), ofset)
+		if err := f.Truncate(int64(ofset)); err != nil {
+			return err
+		}
+	}
+	y.son = int64(ofset)
+
+	// Koordinatör write ile fsync arasında öldüyse son kaydı okuyabiliriz ama kayıt
+	// henüz diske inmemiş olabilir. Artık onu "var" sayacağımız için fsync ediyoruz.
+	// Yukarıdaki kesme de bununla kalıcı oluyor.
+	return y.esitle(f)
+}
+
+// katalogAyir, Ekle'nin başında çağrılır. id kayıtlıysa ya da başka bir ADD onu
+// şu anda ekliyorsa ErrVar döner. Değilse id'yi bu ADD'ye ayırır.
 //
-// TODO (Görev 4): aynı id için eşzamanlı iki Ekle'den yalnızca biri geçmeli.
-// Şimdilik yalnızca bitmiş kayıtlara bakılıyor, aynı anda gelen iki istek
-// buradan birlikte geçebilir.
+// Bakma ve ayırma TEK Lock içinde olmalı. Önce bakıp kilidi bırakıp sonra
+// ayırsaydık iki goroutine de "yok" görüp birlikte geçebilirdi.
+//
+// İkinci ADD birincinin sonucunu beklemiyor, hemen ErrVar alıyor. Birincisi
+// başarısız olursa id boşa çıkar, istemci yeniden deneyebilir.
 func (y *ShardYerlesim) katalogAyir(id uint64) error {
-	y.mu.RLock()
-	defer y.mu.RUnlock()
-	if _, var_ := y.katalog[id]; var_ {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	if _, var_ := y.katalog[id]; var_ || y.suren[id] {
 		return ErrVar
 	}
+	y.suren[id] = true
 	return nil
 }
 
-// katalogBirak, Ekle biterken (başarılı ya da başarısız) çağrılır.
-//
-// TODO (Görev 4): katalogAyir'ın ayırdığı id'yi serbest bırak.
-func (y *ShardYerlesim) katalogBirak(id uint64) {}
+// katalogBirak, Ekle biterken çağrılır (defer). ADD başarılıysa id zaten
+// katalogdadır. Başarısızsa id serbest kalır ve yeniden eklenebilir.
+func (y *ShardYerlesim) katalogBirak(id uint64) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	delete(y.suren, id)
+}
 
 // katalogEkle, R düğüm onay verdikten sonra çağrılır. nil dönerse istemci OK alır.
 //
-// TODO (Görev 4): belleğe eklemeden ÖNCE katalog.log'a yaz ve fsync yap.
+// Sıra: write → fsync → bellek. write veriyi yalnızca işletim sisteminin belleğine
+// koyar, fsync diske inene kadar bekler. Belleğe en son ekliyoruz ki GET ve ASK,
+// diske inmemiş bir kaydı göstermesin.
+//
+// Koordinatör fsync'ten önce ölürse düğümlerde kopyalar kalır ama katalogda kayıt
+// olmaz. İstemci OK almamıştır, kopyalar da hiçbir cevapta görünmez.
 func (y *ShardYerlesim) katalogEkle(id uint64, dugumler []uint32) error {
-	y.mu.Lock()
+	y.yazma.Lock()
+	defer y.yazma.Unlock()
+	if y.bozuk != nil {
+		return y.bozuk
+	}
+
+	kayit := katalogKodla(id, dugumler)
+	if _, err := y.dosya.Write(kayit); err != nil {
+		// Örneğin disk doldu ve kaydın yarısı yazıldı. Yarım kısmı silmezsek
+		// sonraki kayıt onun ardına eklenir ve dosyanın ortası bozuk kalır.
+		if kesme := y.dosya.Truncate(y.son); kesme != nil {
+			y.bozuk = fmt.Errorf("katalog.log'daki yarım kayıt silinemedi, yeni kayıt alınmıyor: %w", kesme)
+		}
+		return fmt.Errorf("katalog.log yazılamadı: %w", err)
+	}
+	if err := y.esitle(y.dosya); err != nil {
+		// fsync hata verirse verinin ne kadarının diske indiği bilinemez. İkinci
+		// fsync yanlışlıkla başarılı dönebilir. Bu yüzden yeniden denemiyoruz,
+		// koordinatör yeniden açılana kadar yeni kayıt almıyoruz.
+		y.bozuk = fmt.Errorf("katalog.log fsync edilemedi, yeni kayıt alınmıyor: %w", err)
+		return y.bozuk
+	}
+	y.son += int64(len(kayit))
+
+	y.mu.Lock() // yalnızca haritaya eklerken, fsync bittikten sonra
 	defer y.mu.Unlock()
 	y.katalog[id] = dugumler
 	return nil
