@@ -53,9 +53,41 @@ Büyütmeyi `Kaydet` içinde değil, ihtiyaç olunca `Ara` içinde yapıyoruz. `
 
 **`Ara` ile `Kaydet` aynı anda.** Tarama sırasında kilit tutulmuyor. Arama, başladığı andaki kayıt sayısını alıyor ve yalnızca o kadar kayda bakıyor. Dosya sadece sona eklendiği için bu kayıtlar değişmiyor. Eşleme yenilenirse eskisi, onu kullanan aramalar bitince `munmap` ediliyor.
 
-### 1.3 Shard haritası ve yerleşim stratejisi (Üye 3)
+### 1.3 Shard haritası ve yerleşim stratejisi (Deniz)
 
-> _Üye 3 yazacak._
+Kod: `koordinator/yerlesim.go`, testler: `koordinator/yerlesim_test.go`
+
+Şablonda gelen `BasitYerlesim` her kaydı rastgele tek bir düğüme yazıyordu, o düğüm ölünce kayıt okunamıyordu. `ShardYerlesim` her kaydı `R` farklı düğüme yazıyor (`kume.conf` dosyasında `KOPYA=2`). Kullanmak için aynı dosyada `YERLESIM=shard` olmalı.
+
+**Shard haritası.** Bir kaydın yeri iki adımda bulunuyor:
+
+1. **id → shard:** id karıştırılıp (`splitmix64`) 4096'ya bölümünden kalan alınıyor. Karıştırma sayesinde ardışık ya da hep çift gelen id'ler aynı shard'larda yığılmıyor.
+2. **shard → düğüm:** Her düğüme o shard için bir puan hesaplanıyor, puanı en yüksek `R` canlı düğüm seçiliyor. Bu yöntemin adı rendezvous hashing.
+
+Shard sayısını düğüm sayısından çok büyük seçtik. Her düğüme yüzlerce shard düştüğü için küçük şans farkları birbirini götürüyor ve yük dengeli dağılıyor.
+
+Haritayı ayrı bir dosyada saklamıyoruz. Aynı shard ve aynı düğüm her zaman aynı puanı verdiği için koordinatör yeniden başlayınca aynı harita tekrar hesaplanıyor. Gereken düğüm kimlikleri zaten `uyeler.txt` dosyasında duruyor.
+
+**Düğüm sayısı değişirse.** `shard % düğüm sayısı` kullansaydık bir düğüm eklenince neredeyse bütün shard'ların yeri değişirdi. Bizim yöntemde ölen düğümün shard'ları sıradaki düğüme geçiyor, yeni katılan düğüm de yalnızca puanının en yüksek `R` arasına girdiği shard'ları alıyor. Eski kayıtlar taşınmıyor. Harita yeni kayıtların yerini belirliyor, eski kayıtların hangi düğümlerde olduğu katalogda yazıyor.
+
+Bir düğüm ölünce üzerindeki kayıtların kopya sayısı bire düşüyor, çünkü kayıtları başka düğüme yeniden kopyalamıyoruz (ödevde bonus). Düğüm geri gelince kopya sayısı yine iki oluyor.
+
+**ADD.** Kayıt seçilen `R` düğüme aynı anda gönderiliyor, her birinin en fazla 3 saniyesi var. Biri başarısız olursa yerine sıradaki canlı düğüm deneniyor. `R` onay gelmeden `OK` verilmiyor, toplanamazsa `ERROR YETERSIZ_KOPYA` dönüyor.
+
+Düğüm "tamam" dedikten sonra metni geri okuyup karşılaştırıyoruz. Sebebi şu: yarım kalmış bir ADD'den sonra aynı id farklı bir metinle gelirse, eski kaydı tutan düğüm yeni metni yazmadan başarılı dönüyor. Kontrol etmeseydik `OK` deyip sonra eski metni gösterirdik. Metin farklıysa o düğümü başarısız sayıyoruz.
+
+**GET.** Kopyalar sırayla deneniyor, önce canlı düğümler. 1 saniyede cevap gelmezse sıradaki kopyaya geçiliyor. Hiçbiri cevap vermezse `ERROR ERISILEMEZ` dönüyor.
+
+**ASK.** En yakın kayıtların hangi düğümde olduğunu önceden bilemeyiz, bu yüzden soru bütün canlı düğümlere aynı anda gönderiliyor. 2 saniyede cevap vermeyen düğüm beklenmiyor. Sonuçlar birleştirilirken iki şey ayıklanıyor:
+
+- Aynı kaydın ikinci kopyası
+- Katalogda o düğümde görünmeyen kayıtlar, yani yarım kalmış ADD'lerden kalanlar
+
+Yarım kalmış kayıtlar geçerli sonuçların yerini kapmasın diye her düğümden `k` yerine `k + 20` sonuç istiyoruz (en fazla 100).
+
+**Kilit.** Katalogu koruyan kilit yalnızca haritaya bakarken tutuluyor, ağdan cevap beklerken tutulmuyor. Yoksa yavaş bir düğüm bütün istemcileri bekletirdi.
+
+**Görev 4'e kalan.** Katalog şimdilik yalnızca bellekte, koordinatör kapanınca kayıtlar unutuluyor. Kalıcı `katalog.log` ve aynı id ile aynı anda gelen iki ADD'den yalnızca birinin kabul edilmesi 1.4'ün konusu.
 
 ### 1.4 Katalog biçimi ve koordinatörün kurtarılması (Üye 4)
 
@@ -173,11 +205,40 @@ fsync(vektor.dat) = 0
 
 | Test | Durum |
 |---|---|
-| T1 | _Üye 3 yazacak (dağılım hesabı ve `STATS` çıktısıyla)_ |
+| T1 | **Geçti.** 10.000 ADD'nin hepsi `OK`, düğüm başına 3.889 ile 4.137 kayıt (sınır 3.200 ile 4.800) |
 | T2 | _Üye 4 yazacak_ |
 | T3 | Düğüm tarafı denendi (aşağıda). `R=2` ile bütün kümede henüz yapılmadı |
 | T4 | _Üye 4 yazacak_ |
 | T5 | **Geçti.** 1.000.000 kayıtta `ASK 10` ortalama 0,44 sn, en çok 0,57 sn (sınır 2 sn) |
+
+**T1 ayrıntısı:** `R=2`, 5 düğüm, diske yazma (`-depo disk`), `sahte-embedder` ve `YERLESIM=shard` ile yapıldı. Windows'ta Docker Desktop kullanıldı. Koordinatör ve düğümler tek konteynerin içinde ayrı process'ler olarak çalıştı (`scripts/yerel-kume.sh`). Komut (PowerShell):
+
+```
+docker run --rm -v "${PWD}:/kod:ro" -v vektor-go:/go/pkg/mod --entrypoint bash ghcr.io/omu-ceng-research/sysprog-go:latest -c 'cp -r /kod /tmp/k && cd /tmp/k && export YERLESIM=shard && bash scripts/yerel-kume.sh 5 disk && bin/yuk ekle -n 10000 -es 8 && sleep 4 && bash scripts/sor.sh STATS'
+```
+
+10.000 ADD 17,83 saniye sürdü. Yükleme sonrası `STATS` çıktısı:
+
+```
+DUGUM 1 127.0.0.1:7101 CANLI 3995
+DUGUM 2 127.0.0.1:7102 CANLI 4019
+DUGUM 3 127.0.0.1:7103 CANLI 3889
+DUGUM 4 127.0.0.1:7104 CANLI 3960
+DUGUM 5 127.0.0.1:7105 CANLI 4137
+TOPLAM 10000
+```
+
+Dağılım hesabı: her kayıt 2 kopya olduğu için toplam 20.000 kopya var, düğüm başına ortalama 10.000 × 2 / 5 = 4.000. İzin verilen aralık 4.000 × 0,8 = 3.200 ile 4.000 × 1,2 = 4.800 arası.
+
+| Düğüm | Kayıt | Ortalamadan fark |
+|---|---|---|
+| 1 | 3.995 | %-0,1 |
+| 2 | 4.019 | %+0,5 |
+| 3 | 3.889 | %-2,8 |
+| 4 | 3.960 | %-1,0 |
+| 5 | 4.137 | %+3,4 |
+
+En büyük fark %3,4, izin verilen %20. `TOPLAM` satırı kopyaları ayrı saymadığı için 10.000 yazıyor.
 
 **T3 ön denemesi:** Ayrı bir Linux ortamında 3 düğümlü küme, tek kopya (`YERLESIM=basit`) ile çalıştırıldı. Kayıt eklenirken bir düğüm `kill -9` ile öldürülüp yeniden başlatıldı. `OK` almış 8.231 kaydın hepsi okunabildi. Bu deneme `R=2` ile yapılan asıl T3'ün yerine geçmiyor.
 
@@ -195,13 +256,33 @@ fsync(vektor.dat) = 0
 | `TestAraKaydetEszamanli` | Kayıt eklenirken 4 goroutine arama yapınca onaylanan kayıt bulunuyor mu |
 | `TestAraSirasindaKapat` | Arama sürerken depo kapatılırsa program çöküyor mu |
 
+### Dağıtım ve sorgu testleri (Deniz)
+
+T1'in yapıldığı bilgisayarda 13 testin 13'ü geçti. Testler aynı program içinde küçük bir küme açıyor, düğümün ölmesi ve donması taklit ediliyor. Komut (PowerShell):
+
+```
+docker run --rm -v "${PWD}:/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest test -v ./koordinator/
+```
+
+Önemli olanlar:
+
+| Test | Neyi deniyor |
+|---|---|
+| `TestDagilimHesabi` | 3 ile 9 arası düğümde dağılım ±%20 içinde mi (en büyük fark %4,9) |
+| `TestHaritaAzDegisir` | Bir düğüm ölünce diğer düğümlerin sırası aynı kalıyor mu |
+| `TestYedekDugum` | Yazamayan düğümün yerine yedek düğüm kullanılıyor mu |
+| `TestYetersizKopya` | `R` onay yoksa hata dönüyor ve yarım kayıt gizli kalıyor mu |
+| `TestEskiMetinOnaylanmaz` | Yarım kalmış ADD'den kalan eski metin kopya sayılmıyor mu |
+| `TestDugumOlunceAyniCevap` | Bir düğüm ölünce GET ve ASK sonuçları aynı kalıyor mu |
+| `TestDonmusDugum` | Cevap vermeyen düğüm GET ve ASK'ı zaman aşımından fazla bekletiyor mu |
+
 ## 5. İş bölümü
 
 | Üye | Sorumlu olduğu kısım | Test ve ölçüm |
 |---|---|---|
 | Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2 |
 | Çiğdem | `arama.go`: `mmap` ile arama | T5, M1 |
-| _Üye 3_ | `yerlesim.go`: dağıtım ve sorgu | T1 |
+| Deniz | `yerlesim.go`: dağıtım ve sorgu | T1 |
 | _Üye 4_ | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T4, M3 |
 
 ---
