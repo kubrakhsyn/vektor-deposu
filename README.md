@@ -247,6 +247,54 @@ Bizim çağrılarımızın sayısı üç tekrarda neredeyse aynı, çünkü yap�
 
 `strace` altında hız ortalama 472 ADD/sn ve 325 ASK/sn çıktı. `strace` her çağrıda programı durdurduğu için bu sayılar gerçek hızı göstermiyor.
 
+### M5(a): `writev`, `fdatasync` ve `fallocate` ile kayıt hızı (bonus, Kubra)
+
+**Ortam:** Intel Core i5-10210U, KIOXIA EXCERIA SATA SSD, Windows 11 Pro, Docker Desktop 4.103.0 (WSL 2, 11,58 GB bellek)
+
+**Komut:** (Git Bash)
+
+```
+export MSYS_NO_PATHCONV=1
+docker run --rm -v "$(pwd -W):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest test -run xxx -bench M5a -benchtime 1000x -count 10 -timeout 20m ./dugum/
+```
+
+Ölçüm kodu `dugum/m5a_linux_test.go` dosyasında, `disk.go` değiştirilmedi. Her denemede geçici bir dosyaya `metin.dat` biçiminde 1.000 kayıt (kayıt başına 86 bayt) yazıldı, her kayıttan sonra diske inmesi beklendi. Her yöntem 10 kez denendi. M2'de `Kaydet` iki dosyaya yazıyor, burada tek dosya var.
+
+Bazı denemeler nedensiz görünen bir yavaşlamaya denk geldi (kayıt başına yaklaşık 3,3 ms yerine 6-10 ms). Hiçbir denemeyi atmadık. Ortalama bu denemelerden çok etkilendiği için ortancayı da yazdık ve yöntemleri ortancaya göre karşılaştırdık.
+
+**1. Başlık ve metin: iki `write`, tek `writev`, tek `write`** (kayıt/sn)
+
+| Yöntem | `fsync` ile ortalama | `fsync` ile ortanca | En düşük – en yüksek | `fsync`'siz ortalama | `fsync`'siz ortanca |
+|---|---|---|---|---|---|
+| İki `write` | 263 | **295** | 108 – 317 | 352.175 | **367.720** |
+| Tek `writev` | 277 | **292** | 117 – 316 | 667.080 | **684.489** |
+| Tek `write` (`disk.go`'nun yaptığı) | 308 | **311** | 292 – 315 | 781.133 | **770.507** |
+
+**Yorum:** `fsync` varken üç yöntem arasında anlamlı bir fark yok, ortancalar birbirine %7'den yakın. `fsync` yokken ise `writev`, iki `write`'tan yaklaşık 1,9 kat hızlı. Çünkü iki `write` çekirdeğe iki kez girip çıkıyor, `writev` bir kez. Kazanç kayıt başına yaklaşık 1,3 mikrosaniye. Bir `fsync`'li kayıt ise yaklaşık 3.300 mikrosaniye sürüyor, yani bu kazanç toplam sürenin on binde dördü kadar ve ölçümün oynamasının içinde kayboluyor.
+
+`disk.go` başlığı ve metni bellekte tek dilimde birleştirip tek `write` ile yazıyor. Bu da tek sistem çağrısı olduğu için `writev`'e geçmenin bir kazancı olmaz.
+
+**2. `fsync` ve `fdatasync`, yer önceden ayrılarak ve ayrılmadan** (kayıt/sn, hepsi tek `write` ile)
+
+| Dosya | Bekleme | Ortalama | Ortanca | En düşük – en yüksek |
+|---|---|---|---|---|
+| Her kayıtta büyüyor | `fsync` | 311 | **313** | 289 – 317 |
+| Her kayıtta büyüyor | `fdatasync` | 258 | **294** | 103 – 320 |
+| `fallocate` ile önceden büyütülmüş | `fsync` | 589 | **601** | 490 – 617 |
+| `fallocate` ile önceden büyütülmüş | `fdatasync` | 745 | **745** | 732 – 758 |
+| Önceden sıfır yazılarak doldurulmuş | `fdatasync` | 764 | **757** | 741 – 798 |
+
+**Yorum:**
+
+- **Dosya büyürken `fdatasync` hızlandırmıyor.** `fdatasync`, veriyi okumak için gerekmeyen bilgileri (örneğin değiştirilme zamanı) diske yazmayı atlar. Ama sona ekleme her kayıtta dosyanın boyunu değiştiriyor. Yeni boy bilinmeden kayıt okunamayacağı için `fdatasync` da onu yazmak zorunda, yani `fsync` ile aynı işi yapıyor.
+- **Yer önceden ayrılınca `fdatasync` yaklaşık 2,4 kat hızlanıyor (313 → 745).** Boy artık değişmiyor, bu yüzden çoğu kayıtta yalnızca verinin kendisi diske iniyor.
+- **Aynı dosyada `fsync` de hızlanıyor ama daha az (601).** Boy değişmese de değiştirilme zamanı değişiyor ve `fsync` onu da yazıyor.
+- **Sıfırla doldurmak, `fallocate`'e göre belirgin bir şey kazandırmıyor (757 ve 745).** `fallocate`'in ayırdığı bloklar "henüz yazılmadı" diye işaretlidir ve ilk yazmada bu işaretin de değişmesi gerekir. Ama 4 KB'lık bir bloğa yaklaşık 47 kayıt sığdığı için bu, 1.000 kayıtta en çok 20 kadar kez oluyor.
+
+Bu nedenler `fsync`, `fdatasync` ve `fallocate`'in bilinen davranışına dayanıyor. Dosya sisteminin kaç kez ek bilgi yazdığını ayrıca saymadık.
+
+**Sonuç:** Kayıt hızını belirleyen, sistem çağrısı sayısı değil diske inmesi beklenen iş. `metin.dat` için kazandıracak değişiklik `writev` değil, `fallocate` ile `fdatasync`'i birlikte kullanmak olurdu. Bunu asıl koda eklemedik, çünkü `disk.go` dosyayı sona ekleyerek yazıyor. Önceden büyütülmüş dosyada son kaydın nerede bittiğini dosya boyu söylemez, yazma yerini bizim tutmamız gerekirdi.
+
 ### M5(b): `mmap` aramasında `madvise` ipuçları (bonus, Çiğdem)
 
 `madvise`, çekirdeğe eşlenmiş belleği nasıl kullanacağımızı önceden söylüyor. `MADV_SEQUENTIAL` "baştan sona sırayla okuyacağım", `MADV_WILLNEED` "hepsine yakında ihtiyacım var, okumaya şimdiden başla" demek. Aramanın sonucunu değiştirmiyor, yalnızca hızı etkileyebiliyor.
@@ -475,7 +523,7 @@ docker run --rm -v "$(pwd):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 
 | Üye | Sorumlu olduğu kısım | Test ve ölçüm |
 |---|---|---|
-| Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2 |
+| Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2, M5(a) |
 | Çiğdem | `arama.go`: `mmap` ile arama | T5, M1, M5(b) |
 | Deniz | `yerlesim.go`: dağıtım ve sorgu | T1 |
 | Duru | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T3 (bütün küme), T4, M3 |
