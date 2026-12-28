@@ -247,6 +247,39 @@ Bizim çağrılarımızın sayısı üç tekrarda neredeyse aynı, çünkü yap�
 
 `strace` altında hız ortalama 472 ADD/sn ve 325 ASK/sn çıktı. `strace` her çağrıda programı durdurduğu için bu sayılar gerçek hızı göstermiyor.
 
+### M5(b): `mmap` aramasında `madvise` ipuçları (bonus, Çiğdem)
+
+`madvise`, çekirdeğe eşlenmiş belleği nasıl kullanacağımızı önceden söylüyor. `MADV_SEQUENTIAL` "baştan sona sırayla okuyacağım", `MADV_WILLNEED` "hepsine yakında ihtiyacım var, okumaya şimdiden başla" demek. Aramanın sonucunu değiştirmiyor, yalnızca hızı etkileyebiliyor.
+
+**Ortam:** M1'deki bilgisayar ve aynı 1.000.000 kayıt. Kod: `dugum/m5_test.go`
+
+**Komut:**
+
+```
+docker run --rm -v "$PWD:/kod" -v vektor-go:/go/pkg/mod -v vektor-m1:/m1 -e M1_KLASOR=/m1/dugum-1 -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest test -run xxx -bench M5b -benchtime 5x -count 3 ./dugum/
+```
+
+En yakın 10 kayıt arandı. Her satır 3 tekrarın ortalaması, her tekrarda 5 arama var. `madvise` çağrısı süreye dahil. Son üç sütun arama başına ortalama:
+
+| Önbellek | İpucu | Süre (3 tekrar) | Ortalama | Minor fault | Major fault | Diskten okunan |
+|---|---|---|---|---|---|---|
+| Sıcak | yok | 442,4 / 434,0 / 433,9 ms | **437 ms** | 761 | 0 | 0 |
+| Sıcak | `MADV_SEQUENTIAL` | 435,3 / 432,4 / 434,3 ms | **434 ms** | 752 | 0 | 0 |
+| Sıcak | `MADV_WILLNEED` | 432,1 / 432,2 / 432,3 ms | **432 ms** | 752 | 0 | 0 |
+| Soğuk | yok | 453,2 / 451,1 / 459,4 ms | **455 ms** | 1.143 | 0,9 | 1.544 MB |
+| Soğuk | `MADV_SEQUENTIAL` | 459,6 / 458,5 / 454,1 ms | **457 ms** | 1.143 | 0,9 | 1.544 MB |
+| Soğuk | `MADV_WILLNEED` | 461,8 / 454,8 / 452,8 ms | **456 ms** | 1.205 | 0,9 | 1.544 MB |
+
+**Yorum:** İpuçları aramayı ölçülebilir biçimde hızlandırmadı. Ortalamalar arasındaki fark en çok 5 ms (yaklaşık %1), aynı ayarın tekrarları arasındaki oynama ise 9 ms'ye kadar çıkıyor.
+
+- **Sıcak önbellekte** dosyanın tamamı zaten bellekte, diskten okunan veri 0. İki ipucu da diskten okumayla ilgili olduğu için kazandıracakları bir şey yok.
+- **Soğuk önbellekte** 1,5 GB'ın tamamı diskten okunuyor, ama arama başına yalnızca 1 kadar major fault var. Vektörlere baştan sona sırayla bakıyoruz. Çekirdek bunu kendisi fark edip sıradaki sayfaları biz istemeden okuyor (readahead). İpuçları, zaten yapılan bir işi istemiş oluyor.
+- Soğuk arama sıcaktan yalnızca 18 ms uzun. Yani sürenin çoğu diski beklemekle değil, 1.000.000 iç çarpımı hesaplamakla geçiyor. Okuma daha erken başlasa bile kazanılacak süre az.
+
+Sonuç olarak `arama.go` içine `madvise` eklemedik. Sıra atlayarak okuyan bir arama ya da daha yavaş bir disk olsaydı sonuç farklı çıkabilirdi.
+
+**Ölçümün sınırları:** M1'deki gibi "soğuk", dosyanın Docker içindeki Linux'un önbelleğinden atılması demek, macOS'un kendi önbelleği boşaltılmadı. Bir ipucu sonraki ölçümü etkilemesin diye eşleme her aramadan önce yeniden açılıyor. Sıcak `mmap` için minor fault sayısının M1'dekinden (32) yüksek olmasının nedeni bu. Ölçüm sırasında bilgisayar pildeydi.
+
 ## 4. Test sonuçları
 
 ### Diske yazma ve kurtarma testleri (Kubra)
@@ -443,7 +476,7 @@ docker run --rm -v "$(pwd):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 | Üye | Sorumlu olduğu kısım | Test ve ölçüm |
 |---|---|---|
 | Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2 |
-| Çiğdem | `arama.go`: `mmap` ile arama | T5, M1 |
+| Çiğdem | `arama.go`: `mmap` ile arama | T5, M1, M5(b) |
 | Deniz | `yerlesim.go`: dağıtım ve sorgu | T1 |
 | Duru | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T3 (bütün küme), T4, M3 |
 
