@@ -482,6 +482,49 @@ T4 (koordinatör kill -9, 5000 kayıt + yeni ADD):  GECTI
 
 **T5 ayrıntısı:** M1'deki bilgisayarda ve aynı 1.000.000 kayıtla, 1 koordinatör ve 1 düğüm (`-depo disk`) çalıştırıldı, `sahte-embedder` kullanıldı. `yuk sor -n 20 -k 10` komutu 3 kez çalıştırıldı, ortalamalar 450, 436 ve 435 ms çıktı. Kayıtlar `cmd/toplu-yukle` ile doğrudan düğümün dosyalarına yazıldığı için koordinatörün katalogunda yoklar. Bu yüzden bu test süreyi ölçüyor, sonuçların doğruluğunu ise `TestAraBellekDepoIleAyni` denetliyor.
 
+### T6 provası: 4 bilgisayar (25 Aralık 2026)
+
+Hepimiz aynı kablosuz ağa bağlanıp T1 ve T2'yi 4 ayrı bilgisayarda çalıştırdık. Ödev T6 için yalnızca bu ikisini istiyor, T3 ve T4'ü ek olarak denedik. Küme `scripts/kume-makinesi.sh` ile açıldı: 5 düğüm, `R=2`, `DEPO=disk`, `YERLESIM=shard`, `sahte-embedder`.
+
+| Bilgisayar | Çalışan |
+|---|---|
+| Çiğdem (Mac) | Koordinatör, düğüm 1841 ve 1842 |
+| Kubra (Windows) | Düğüm 1391 |
+| Deniz (Windows) | Düğüm 1831 |
+| Duru (Mac) | Düğüm 1821 |
+
+| Test | Sonuç |
+|---|---|
+| T1 | **Geçti.** 10.000 ADD'nin hepsi `OK`, düğüm başına 3.790 ile 4.267 kayıt (sınır 3.200 ile 4.800) |
+| T2 | **Tam geçmedi.** 10.000 GET doğru, 20 sorunun 2'sinde `ASK 10` sonucu değişti (aşağıdaki nota bakınız) |
+| T3 | **Geçti.** Yük altında düğüm 1831 öldürülüp yeniden başlatıldı, `OK` almış 25.603 kayıt okundu |
+| T4 | **Geçti.** Koordinatör öldürülüp yeniden başlatıldı, 5.000 + 1.971 kayıt okundu, 500 yeni ADD'nin hepsi `OK` aldı |
+
+**T1:** Kayıt sayıları yenilendikten sonraki `STATS` çıktısı:
+
+```
+DUGUM 1391 10.142.2.139:7101 CANLI 4013
+DUGUM 1821 10.142.2.182:7101 CANLI 4267
+DUGUM 1831 10.142.2.183:7101 CANLI 4021
+DUGUM 1841 10.142.2.184:7101 CANLI 3790
+DUGUM 1842 10.142.2.184:7102 CANLI 3909
+TOPLAM 10000
+```
+
+Ortalama 4.000, en büyük fark %6,7 (düğüm 1821), izin verilen %20.
+
+**T2:** Düğüm 1831 öldürülünce 9. soruda bir kaydın sırası değişti, 19. soruda 5468 yerine aynı skorla görünen 5268 geldi. Kayıt kaybı yok, 10.000 GET'in hepsi doğru.
+
+> **T2 hakkında not**
+>
+> - **Karşılaştığımız sorun:** Aynı kaydın skoru Mac'te ve Windows'ta son basamaklarda farklı çıkabiliyordu. Skoru hesaplayan `vektor.IcCarpim` içindeki `t += a[i] * b[i]` satırını Go, Apple M işlemcide tek yuvarlamalı FMA komutuna çeviriyor, Intel/AMD işlemcide ise çarpmayı ve toplamayı ayrı ayrı yuvarlıyor. Düğüm ölünce skor öbür işlemcideki kopyadan gelebildiği için neredeyse eşit skorlu kayıtlar yer değiştirdi. Tek bilgisayardaki T2'de bütün düğümler aynı işlemcide çalıştığı için bu fark görülmemişti.
+> - **Yaptığımız değişiklik:** `dugum/arama.go` artık skoru kendi `icCarpim` fonksiyonuyla hesaplıyor. Satır `t += float32(a[i] * b[i])` oldu, bu çevrim Go'nun iki işlemi birleştirmesini engelliyor (bkz. 1.2). Hazır `vektor/vektor.go` dosyası değişmedi.
+> - **Henüz yapmadığımız:** Değişiklikten sonra T2'yi 4 bilgisayarda yeniden çalıştırmadık. Yukarıdaki tablo değişiklikten önceki sonucu gösteriyor.
+
+**T3:** Düğüm geri döndükten sonraki ilk okumada 8 kayıt `ERISILEMEZ` hatası verdi. Ardından düğüm 1391 ölüyken ve o da geri döndükten sonra bütün kayıtlar yeniden okundu, ikisinde de hata çıkmadı ve bu 8 kayıt da okundu. Kayıtlar kaybolmadığı için nedenin kablosuz ağdaki kısa bir takılma olduğunu düşünüyoruz, ama bunu ayrıca doğrulamadık.
+
+**T4:** Kayıt eklenirken koordinatör öldürüldü. Yeniden açılınca katalogu diskten yükledi, `TOPLAM` 42.574 çıktı: önceki 35.603 kayıt, T4'ün 5.000 kaydı ve koordinatör ölmeden önce `OK` almış 1.971 kayıt.
+
 ### Gerçek modelle soru testi
 
 T1–T5 `sahte-embedder` ile yapıldı. Bu testte ise gerçek embedding modeliyle (`model-embedder`) aramanın doğru cümleyi bulup bulmadığına bakıldı. Test, dört görevin hepsi tamamlanıp `main` dalında birleştirildikten sonra yapıldı.
@@ -507,7 +550,52 @@ docker compose exec koordinator yuk soru-testi /kod/veri/ornek-sorular.txt
 
 Bu dört soru, `ornek-sorular.txt` dosyasında embedding'in zorlandığı sorular olarak ayrılmış. Masaldan çok farklı kelimelerle soruldukları için `BellekDepo` ile de bulunamadıkları orada yazıyor.
 
-Test yalnızca `ASK` komutunu ölçüyor, dil modelinin `ANSWER` cevapları denenmedi.
+Bu test yalnızca `ASK` komutunu ölçüyor. `ANSWER` denemesi bir sonraki bölümde.
+
+### Dil modeliyle soru sorma: 4 bilgisayar (25 Aralık 2026)
+
+T6 provasındaki küme kapatılmadan `ASK` ve `ANSWER` komutları denendi. Amaç, bir üyenin kendi düğümünde bulunmayan bir cümle hakkında soru sorup cevap alabildiğini görmekti. Koordinatör `model-embedder` ile yeniden başlatıldı, dil modeli (Qwen3.5-0.8B, `kucuk`) Kubra'nın bilgisayarında çalıştı.
+
+```bash
+bash scripts/dil-modeli.sh kucuk                           # Kubra
+export EMBEDDER=model-embedder                             # Çiğdem
+bash scripts/kume-makinesi.sh koordinator 10.142.2.139     # Çiğdem
+docker exec <koordinatör> bash /kod/scripts/yukle.sh /kod/veri/ornek-masal.txt 5000001
+```
+
+Örnek masalın 50 cümlesi hatasız yüklendi (`OK: 50   ERROR: 0`, 6,15 sn). Sorular koordinatörün 7000 portuna bağlanılarak elle yazıldı:
+
+```bash
+nc 10.142.2.184 7000                                             # Mac
+( exec 3<>/dev/tcp/10.142.2.184/7000; cat <&3 & cat >&3 )        # Windows, Git Bash
+```
+
+Cümlenin düğümde olmadığı, düğümün veri dosyasında cevaptaki kelime aranarak kontrol edildi (0 çıkması, cümlenin o düğümde olmadığını gösterir):
+
+```bash
+docker exec dugum-1831 grep -a -c Merdiven /veri/dugum-1831/metin.dat
+```
+
+**`ASK` ile sorulanlar** (Kubra'nın sorularına 5 düğüm cevap verdi. Diğerlerinde Duru'nun düğümü kapalıydı, 4 düğüm cevap verdi):
+
+| Soran | Soru | İlk sıradaki cümle | Skor | Kendi düğümünde arama |
+|---|---|---|---|---|
+| Deniz | Kara kuzgunun gösterdiği geçidin adı neydi? | Kara kuzgunun gösterdiği geçidin adı Taş Merdiven idi. | 0,8641 | `Merdiven`: 0 |
+| Duru | Bu hikâyeyi ilk kez kim anlattı? | Bu hikâyeyi ilk kez Emmet adlı gezgin bir şarkıcı anlattı. | 0,8868 | düğümü kapalıydı |
+| Çiğdem | Leydi Liane oğluna uğur getirsin diye ne taktı? | Annesi Leydi Liane oğluna uğur getirsin diye gümüş bir madalyon taktı. | 0,9310 | `madalyon`: 1841'de 0, 1842'nin sonucu kaydedilmedi |
+| Kubra | Edric Holt'un atının adı neydi? | Edric Holt biraz düşündü ve “Gölge!” diye cevap verdi. (Doğru bilgi 2. sırada, 0,8602: Edric Holt Fırtına adlı atına binip beş yol arkadaşıyla yola çıktı.) | 0,8786 | `kahverengi`: 0 (Deniz'in düğümünde 1) |
+| Kubra | Yolculuk kaç gün sürdü? | Yolculuk on dört gün sürdü. | 0,8838 | bakılmadı |
+
+**`ANSWER 5` ile sorulanlar:**
+
+| Soran | Soru | Gelen cevap |
+|---|---|---|
+| Çiğdem | Değerli eşyayı kim çaldı? | Draven taş kuleden kırk düğümlü beyaz kuşağı çalıp kaçtı. |
+| Kubra | Edric Holt'un atının adı neydi? | Fırtına |
+| Kubra | Bilmecenin doğru cevabı neydi? | Bilmecenin doğru cevabı gölge idi. |
+| Kubra | Kestrin kasabasını kim yönetirdi? | Lord Alaric Kral Aldren'in en sadık adamlarından biriydi. |
+
+Soru koordinatöre gidiyor, koordinatör bütün canlı düğümlerde arama yapıp en yakın cümleleri topluyor. `ANSWER` bu cümleleri dil modeline veriyor. Bu yüzden cümlenin soruyu soran kişinin bilgisayarında olması gerekmiyor. Kestrin sorusunda isim doğru geldi, ama cümle soruya tam cevap vermiyor.
 
 ### Arama testleri (Çiğdem)
 
