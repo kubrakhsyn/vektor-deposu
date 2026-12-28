@@ -247,6 +247,45 @@ Bizim çağrılarımızın sayısı üç tekrarda neredeyse aynı, çünkü yap�
 
 `strace` altında hız ortalama 472 ADD/sn ve 325 ASK/sn çıktı. `strace` her çağrıda programı durdurduğu için bu sayılar gerçek hızı göstermiyor.
 
+### M4: `ASK 10` süresi, 1, 3 ve 5 düğümle (bonus, Deniz)
+
+**Ortam:** Intel Core i5-12450H (8 çekirdek, 12 thread), 8 GB bellek, WD PC SN740 512 GB SSD, Windows 11 Home, Docker Desktop (Docker Engine 29.10.2). Bilgisayar prizdeydi.
+
+**Komut:** (Git Bash)
+
+```
+export MSYS_NO_PATHCONV=1
+docker run --rm -v "$(pwd -W):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint go ghcr.io/omu-ceng-research/sysprog-go:latest run ./cmd/olcum-m4
+```
+
+Ölçüm programı `cmd/olcum-m4`. Her durum için yeni bir küme kuruyor: koordinatör ve düğümler tek konteynerin içinde ayrı process'ler, `DEPO=disk`, `sahte-embedder`, sıcak önbellek. Her tekrarda 100 `ASK 10` soruldu, süre bu 100 sorunun ortalaması.
+
+`KOPYA=1` kullandık. Böylece kayıtlar düğümlere tam eşit bölünüyor ve 1 düğümlü küme de çalışıyor (`R=2` iki düğüm ister). Kayıtlar ADD ile değil, doğrudan düğümlerin dosyalarına ve `katalog.log` dosyasına yazıldı, çünkü ADD her kayıtta `fsync` bekliyor. Program, aynı veri kaç düğüme bölünürse bölünsün cevapların aynı çıktığını da denetliyor.
+
+**Her düğümde eşit kayıt (200.000), toplam veri büyüyor:**
+
+| Düğüm | Toplam kayıt | 3 tekrar | Ortalama | 1 düğüme göre |
+|---|---|---|---|---|
+| 1 | 200.000 | 45,0 / 44,5 / 44,4 ms | **44,6 ms** | 1,00 |
+| 3 | 600.000 | 44,1 / 44,2 / 44,5 ms | **44,3 ms** | 0,99 |
+| 5 | 1.000.000 | 52,5 / 52,2 / 52,7 ms | **52,5 ms** | 1,18 |
+
+**Aynı veri (600.000 kayıt), düğümlere eşit bölünmüş:**
+
+| Düğüm | Düğüm başına kayıt | 3 tekrar | Ortalama | 1 düğüme göre |
+|---|---|---|---|---|
+| 1 | 600.000 | 134,1 / 133,8 / 134,7 ms | **134,2 ms** | 1,00 |
+| 3 | 200.000 | 44,1 / 44,2 / 44,5 ms | **44,3 ms** | 0,33 |
+| 5 | 120.000 | 33,9 / 34,3 / 32,1 ms | **33,4 ms** | 0,25 |
+
+**Yorum:** Scatter-gather 3 düğümde beklentiyi tam karşıladı, 5 düğümde büyük ölçüde karşıladı.
+
+- **Beklenti:** Koordinatör soruyu bütün düğümlere aynı anda gönderiyor. Bu yüzden süreyi toplam kayıt sayısı değil, en yavaş düğümün kendi kayıtlarını tarama süresi belirlemeli.
+- **3 düğüm:** Veri 3 katına çıktığı hâlde süre aynı kaldı (44,6 ve 44,3 ms). Aynı veri 3 düğüme bölününce süre üçte bire indi.
+- **5 düğüm:** Veri 5 katına çıkınca süre %18 uzadı. Aynı veri 5 düğüme bölününce 5 kat değil, 4 kat hızlandı. Büyük olasılıkla bunun nedeni düğümlerin aynı bilgisayarın işlemcisini ve belleğini paylaşması. Bu işlemcide 4 hızlı, 4 yavaş çekirdek var. 5 düğüm hızlı çekirdeklere sığmıyor, `ASK` da en yavaş düğümü bekliyor. Bunu ayrıca ölçmedik.
+
+**Ölçümün sınırları:** Bütün düğümler tek bilgisayarda olduğu için sonuçlarda ağ gecikmesi yok. Düğümler ayrı bilgisayarlarda olsaydı işlemciyi paylaşmazlardı, ama her soruya ağda geçen süre eklenirdi.
+
 ### M5(a): `writev`, `fdatasync` ve `fallocate` ile kayıt hızı (bonus, Kubra)
 
 **Ortam:** Intel Core i5-10210U, KIOXIA EXCERIA SATA SSD, Windows 11 Pro, Docker Desktop 4.103.0 (WSL 2, 11,58 GB bellek)
@@ -525,7 +564,7 @@ docker run --rm -v "$(pwd):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 |---|---|---|
 | Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2, M5(a) |
 | Çiğdem | `arama.go`: `mmap` ile arama | T5, M1, M5(b) |
-| Deniz | `yerlesim.go`: dağıtım ve sorgu | T1 |
+| Deniz | `yerlesim.go`: dağıtım ve sorgu | T1, M4 |
 | Duru | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T3 (bütün küme), T4, M3 |
 
 ---
