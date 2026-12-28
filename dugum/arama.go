@@ -73,7 +73,7 @@ import (
 
 	"golang.org/x/sys/unix" // Mmap, Munmap, PROT_READ, MAP_SHARED
 
-	"vektordeposu/vektor" // Boyut, IcCarpim, EnIyiK, Sonuc
+	"vektordeposu/vektor" // Boyut, EnIyiK, Sonuc
 )
 
 // EnAzEsleme, eşlemenin en az kaç kayıtlık açılacağıdır (~1,5 MB). Boş dosyada
@@ -231,7 +231,7 @@ func tara(kayitlar []byte, sorgu []float32, k int) []vektor.Sonuc {
 	esik := float32(math.Inf(-1)) // başta herkes aday
 
 	for ; len(kayitlar) >= VektorKayitBoyu; kayitlar = kayitlar[VektorKayitBoyu:] {
-		skor := vektor.IcCarpim(sorgu, vektorGorunumu(kayitlar))
+		skor := icCarpim(sorgu, vektorGorunumu(kayitlar))
 		// "<" yerine "<=" yazılsaydı eşit skorlu kayıtlar atılırdı. Oysa eşit
 		// skorda küçük id kazanmalıdır (EnIyiK) ve o id daha sonra gelebilir.
 		if skor < esik {
@@ -244,6 +244,27 @@ func tara(kayitlar []byte, sorgu []float32, k int) []vektor.Sonuc {
 		}
 	}
 	return vektor.EnIyiK(adaylar, k)
+}
+
+// icCarpim, iki vektörün iç çarpımını her işlemcide AYNI baytlarla hesaplamaktadır.
+//
+// NEDEN vektor.IcCarpim KULLANILMIYOR? 4 bilgisayarla yapılan T2 denemesinde bir
+// düğüm ölünce 20 sorunun 2'sinde sonuç değişti. Kayıt kaybı yoktu. Fark şuradan
+// geliyordu: oradaki t += a[i] * b[i] satırını Go, arm64'te (Apple M) tek bir FMA
+// komutuna çevirir. FMA çarpıp toplar ve bir kez yuvarlar. amd64'te (Intel, AMD)
+// ise önce çarpım, sonra toplam yuvarlanır. Aynı kaydın iki kopyası biri Mac'te
+// biri Windows'ta durduğunda skorları son basamaklarda farklı çıkabiliyordu. Düğüm
+// ölüp cevap öbür kopyadan gelince, skoru neredeyse eşit kayıtlar yer değiştiriyordu.
+//
+// float32(...) çevrimi çarpımın sonucunu hemen yuvarlatır. Go dil tanımına göre
+// açık çevrim, iki işlemin birleştirilmesini engeller. Çevrim gereksiz görünse de
+// SİLİNMEMELİDİR (denetleyen test: TestIcCarpimHerIslemcideAyni).
+func icCarpim(a, b []float32) float32 {
+	var t float32
+	for i := range a {
+		t += float32(a[i] * b[i])
+	}
+	return t
 }
 
 // vektorGorunumu, bir kaydın 1536 baytlık vektör kısmını KOPYALAMADAN []float32

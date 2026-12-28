@@ -49,6 +49,8 @@ Kod: `dugum/arama.go`, testler: `dugum/arama_test.go`, T5 verisini üreten progr
 
 **En iyi k.** Bütün skorları sıralamak yerine adayları 4096'lık bir tamponda tutuyoruz. Tampon dolunca `vektor.EnIyiK` ile `k` taneye iniyor, `k`. skordan düşük kayıtlar bundan sonra tampona alınmıyor.
 
+**Skor her işlemcide aynı.** 4 bilgisayarlı denememizde bir düğüm ölünce 20 sorunun 2'sinde `ASK 10` sonucu değişti, kayıt kaybı yoktu. Nedeni, `vektor.IcCarpim`'deki `t += a[i] * b[i]` satırı: Go bunu Apple M işlemcide tek yuvarlamalı FMA komutuna çeviriyor, Intel/AMD'de çarpmayı ve toplamayı ayrı yuvarlıyor. Aynı kaydın iki kopyası farklı işlemcilerdeyse skorlar son basamaklarda farklı çıkabiliyor. Bu yüzden `arama.go` kendi `icCarpim` fonksiyonunu kullanıyor: `t += float32(a[i] * b[i])`. Açık çevrim Go'nun iki işlemi birleştirmesini engelliyor. Hazır `vektor.go` dosyasını değiştirmedik.
+
 **Eşlemenin büyütülmesi.** Eşlemeyi dosyadan büyük açıyoruz (en az 1024 kayıtlık, sonra kayıt sayısının iki katı). Dosya büyüdükçe yeni kayıtlar aynı eşlemede görünüyor. Pay bitince iki katı büyüklükte yeni bir eşleme açılıyor. Dosyanın sonundan ötesine dokunmak `SIGBUS` hatası verir, bu yüzden arama her zaman kayıt sayısında duruyor.
 
 Büyütmeyi `Kaydet` içinde değil, ihtiyaç olunca `Ara` içinde yapıyoruz. `mmap` hata verirse sadece o arama etkileniyor, diske yazılmış sağlam bir kayıt için hata dönülmüyor.
@@ -509,15 +511,16 @@ Test yalnızca `ASK` komutunu ölçüyor, dil modelinin `ANSWER` cevapları dene
 
 ### Arama testleri (Çiğdem)
 
-5 testin 5'i geçti, `-race` ile de hata çıkmadı:
+6 testin 6'sı geçti:
 
 | Test | Neyi deniyor |
 |---|---|
-| `TestAraBellekDepoIleAyni` | Sonuçlar hazır `BellekDepo` ile aynı mı (eşleme büyürken ve yeniden açılınca da) |
+| `TestAraBellekDepoIleAyni` | Sonuçlar hazır `BellekDepo` ile aynı mı (eşleme büyürken ve yeniden açılınca da). Skorda 1e-6'ya kadar fark kabul ediliyor, çünkü `BellekDepo` hazır `IcCarpim`'i kullanıyor |
 | `TestAraSinirDurumlari` | Boş depo, `k` kayıt sayısından büyük, hatalı sorgu, kapalı depo |
 | `TestAraEsitSkor` | Skorlar eşitse küçük id önce geliyor mu |
 | `TestAraKaydetEszamanli` | Kayıt eklenirken 4 goroutine arama yapınca onaylanan kayıt bulunuyor mu |
 | `TestAraSirasindaKapat` | Arama sürerken depo kapatılırsa program çöküyor mu |
+| `TestIcCarpimHerIslemcideAyni` | Skor Mac'te de Windows'ta da bit bit aynı mı |
 
 ### Dağıtım ve sorgu testleri (Deniz)
 

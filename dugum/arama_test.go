@@ -16,8 +16,8 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -70,6 +70,15 @@ func araTamam(t testing.TB, d Depo, sorgu []float32, k int) []vektor.Sonuc {
 
 // ─── doğruluk ───
 
+// ayniSonuc, iki aramada aynı kayıtların aynı sırada geldiğini denetler. Skorlarda
+// 1e-6'ya kadar fark kabul edilir: BellekDepo, Mac'te sonucu biraz farklı yuvarlayan
+// vektor.IcCarpim'i kullanır (bkz. icCarpim).
+func ayniSonuc(a, b []vektor.Sonuc) bool {
+	return slices.EqualFunc(a, b, func(x, y vektor.Sonuc) bool {
+		return x.ID == y.ID && x.Metin == y.Metin && math.Abs(float64(x.Skor-y.Skor)) < 1e-6
+	})
+}
+
 // Hocanın hazır BellekDepo'su doğru cevabı bilir. DiskDepo aynı kayıtlarla aynı
 // id'leri, skorları ve metinleri döndürmelidir. Kayıt sayısı eşlemenin ilk
 // boyunu iki kez aşar; yani büyütme de denenmiş olur.
@@ -81,7 +90,7 @@ func TestAraBellekDepoIleAyni(t *testing.T) {
 		for s := range uint64(5) {
 			for _, kac := range []int{1, 10, 100} {
 				sorgu := rastgeleVektor(1_000_000 + s)
-				if a, b := araTamam(t, d, sorgu, kac), araTamam(t, bellek, sorgu, kac); !reflect.DeepEqual(a, b) {
+				if a, b := araTamam(t, d, sorgu, kac), araTamam(t, bellek, sorgu, kac); !ayniSonuc(a, b) {
 					t.Fatalf("%d kayıt, k=%d: sonuçlar farklı\ndisk   %v\nbellek %v", d.Sayi(), kac, a, b)
 				}
 			}
@@ -313,5 +322,27 @@ func onbellektenAt(b *testing.B, d *DiskDepo, dosya string) {
 	}
 	if err := d.esle(); err != nil {
 		b.Fatal(err)
+	}
+}
+
+// Skor, Mac'te de Windows'ta da bit bit aynı çıkmalıdır (neden: icCarpim'in
+// açıklaması). Beklenen değerler amd64'te hesaplanmıştır. icCarpim'deki float32(...)
+// çevrimi silinirse bu test amd64'te yine geçer ama arm64'te (Apple M) kalır.
+func TestIcCarpimHerIslemcideAyni(t *testing.T) {
+	// Vektörler tam sayılardan üretilir; rastgeleVektor'ün kendi hesabı da
+	// işlemciye göre değişebilir ve neyin farklı olduğu anlaşılmazdı.
+	vektorYap := func(r *rand.Rand) []float32 {
+		v := make([]float32, vektor.Boyut)
+		for i := range v {
+			v[i] = float32(r.IntN(2_000_001)-1_000_000) / 20_000_000 // -0,05 ile 0,05 arası
+		}
+		return v
+	}
+	r := rand.New(rand.NewPCG(7, 0))
+	for i, beklenen := range []uint32{0xbcb051b6, 0xbb31d26a, 0xbc6ae582, 0x3ca1ef17, 0xbcac6770, 0x3cc677bb, 0x3c451ab7, 0xbc674b6b} {
+		skor := icCarpim(vektorYap(r), vektorYap(r))
+		if b := math.Float32bits(skor); b != beklenen {
+			t.Errorf("%d. çift: skor %v (%#x), beklenen %#x", i+1, skor, b, beklenen)
+		}
 	}
 }
