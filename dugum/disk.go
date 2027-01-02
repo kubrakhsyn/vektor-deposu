@@ -70,6 +70,7 @@ package dugum
 //	  kurtar          açılışta dosyaları tarar, yarım kalan kaydı keser, kalanı fsync eder
 //	  metinleriTara   kurtar'ın 1. adımı: metin.dat'ı CRC ile doğrular
 //	  idleriDogrula   kurtar'ın son denetimi: iki dosyadaki id'leri karşılaştırır
+//	  vektorIDsi      vektor.dat'taki bir kaydın yalnızca id'sini okur
 //	  ekle, geriAl    sona yazıp fsync etme; yarıda kalan yazmayı silme
 //	  metinOku        verilen ofsetteki metni okur
 //
@@ -267,6 +268,11 @@ func (d *DiskDepo) dosyalariAc() error {
 // Dördüncüde kayıt tamdır ve kalır; koordinatör aynı id'yi yeniden gönderirse
 // Kaydet yazmadan başarılı döner (idempotent).
 //
+// Süreç değil de BÜTÜN BİLGİSAYAR kapanırsa (elektrik kesintisi) bir durum daha
+// vardır: vektör write ile yazılmış, fsync bitmemiştir. vektor.dat uzamış ama son
+// kaydın baytları diske inmediği için sıfır kalmış olabilir. kill -9'da bu olmaz,
+// çünkü çekirdek ayaktadır ve baytlar sayfa önbelleğinde durur.
+//
 // UZLAŞTIRMA KURALI: her iki dosyada da eksiksiz bulunan kayıtlar kalır, fazlası
 // kesilir. Kaydet'ler sırayla yapıldığı için iki dosyanın i. kaydı aynı id'ye aittir.
 //
@@ -306,6 +312,22 @@ func (d *DiskDepo) kurtar() error {
 		// zamanlar sağlamdı ve sonradan bozuldu. Ödev metni sondaki bozuk kaydın
 		// kesilmesini istemektedir; koordinatör öteki kopyadan okuyacaktır.
 		log.Printf("UYARI: metin.dat'ın son kaydı bozuk; %d numaralı sıradaki kayıt siliniyor", n+1)
+	}
+	// Elektrik kesintisi: iki dosyanın boyu tutuyor ama SON vektörün id'si tutmuyor.
+	// Son vektör diske inmemiş demektir; fsync'i bitmediği için ona OK verilmemiştir,
+	// iki dosyadan da kesilir. Daha önceki bir kayıtta id tutmuyorsa sebep bu olamaz:
+	// Kaydet, bir vektörün fsync'i bitmeden sonrakine geçmez. O durumu aşağıdaki
+	// idleriDogrula yakalar ve hiçbir şey silinmez.
+	if n > 0 && len(kayitlar) == vektorSayisi {
+		id, err := d.vektorIDsi(n - 1)
+		if err != nil {
+			return err
+		}
+		if id != kayitlar[n-1].id {
+			log.Printf("UYARI: son vektörün id'si %d, metnininki %d; yarım kalmış sayılıp %d numaralı sıradaki kayıt siliniyor",
+				id, kayitlar[n-1].id, n)
+			n--
+		}
 	}
 	if err := d.idleriDogrula(kayitlar[:n]); err != nil {
 		return err // kesmeden ÖNCE: şüpheli dosyaya dokunulmaz
@@ -426,18 +448,27 @@ func dosyaBitti(err error) bool {
 // verilmiştir); bozulan bir id ancak bu karşılaştırmayla yakalanabilir.
 // Ara da (arama.go) vektor.dat'taki her id'nin d.ofset'te bulunduğuna güvenebilir.
 func (d *DiskDepo) idleriDogrula(kayitlar []metinKaydi) error {
-	var b [8]byte
 	for i, k := range kayitlar {
-		// pread ile yalnızca 8 baytlık id okunur; 1536 baytlık vektör atlanır.
-		if _, err := d.vektorDosya.ReadAt(b[:], int64(i)*VektorKayitBoyu); err != nil {
+		id, err := d.vektorIDsi(i)
+		if err != nil {
 			return err
 		}
-		if id := binary.LittleEndian.Uint64(b[:]); id != k.id {
+		if id != k.id {
 			return fmt.Errorf("%s: %d. kaydın id'si metin.dat'ta %d, vektor.dat'ta %d (hiçbir şey silinmedi)",
 				d.klasor, i+1, k.id, id)
 		}
 	}
 	return nil
+}
+
+// vektorIDsi, vektor.dat'taki i. kaydın (0'dan başlar) id'sini okumaktadır. pread
+// ile yalnızca 8 bayt okunur; 1536 baytlık vektör atlanır.
+func (d *DiskDepo) vektorIDsi(i int) (uint64, error) {
+	var b [8]byte
+	if _, err := d.vektorDosya.ReadAt(b[:], int64(i)*VektorKayitBoyu); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint64(b[:]), nil
 }
 
 // kes, dosyayı ftruncate ile yeniBoy'a indirmektedir. Zaten o boydaysa dokunmaz.

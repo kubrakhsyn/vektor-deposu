@@ -33,6 +33,8 @@ Aynı id ikinci kez gelirse diske tekrar yazmadan başarılı dönüyoruz. Koord
 
 Kayıtlar sırayla yazıldığı için bir çökme en fazla **bir kayıtlık** fark bırakabilir. Fark daha büyükse sebep çökme değildir, dosyanın ortası bozulmuş olabilir. O zaman düğüm hata verip açılmıyor ve hiçbir şey silmiyor. Bozuk yerden sonrasını kesseydik `OK` verilmiş sağlam kayıtları da silmiş olurduk.
 
+**Son vektör yarım kaldıysa.** Vektör yazılmış ama `fsync` bitmeden elektrik kesilmiş olabilir. O zaman `vektor.dat` uzamış, ama son kaydın içi sıfır kalmış olabilir. Açılışta son kaydın iki dosyadaki id'sini karşılaştırıyoruz, tutmuyorsa o kaydı iki dosyadan da kesiyoruz. `fsync` bitmediği için bu kayda `OK` verilmemişti. Önceki sürümde düğüm bu durumda hata verip açılmıyordu. Ortadaki bir kayıtta id tutmuyorsa hâlâ hiçbir şey silmeden hata veriyoruz, çünkü bir vektörün `fsync`'i bitmeden sonraki kayda geçmiyoruz. Bu durum `kill -9` ile oluşmaz, çünkü işletim sistemi ayakta kalır ve veriyi belleğinde tutar.
+
 Bir istisna var: `metin.dat` dosyasının sadece son kaydı bozulmuşsa o kayıt, vektörü tam olsa bile siliniyor. Bu kayda `OK` verilmiş olabilir. Ödev sondaki bozuk kaydın kesilmesini istediği için böyle yaptık. `R=2` olduğunda kaydın diğer kopyası başka bir düğümde duruyor olacak.
 
 **Kalan kayıtlar açılışta `fsync` ediliyor.** İlk sürümde `fsync` sadece dosyanın sonu kesildiyse yapılıyordu, son kayıt tam görünüyorsa diskte olduğunu varsaymış oluyorduk. Ama düğüm `write` ile `fsync` arasında `kill -9` ile ölürse kayıt tam görünür, oysa sadece işletim sisteminin belleğinde olabilir. Koordinatör aynı id'yi tekrar gönderince düğüm "zaten var" deyip onay veriyordu. Hemen ardından elektrik kesilseydi onaylanmış kayıt kaybolabilirdi. Artık düğüm kayıtları kabul etmeden önce iki dosyayı da `fsync` ediyor. Bu, kayıt hızını etkilemiyor, sadece her açılışta iki `fsync` ekliyor.
@@ -41,7 +43,7 @@ Bir istisna var: `metin.dat` dosyasının sadece son kaydı bozulmuşsa o kayıt
 
 **Yazma hata verirse.** Örneğin disk dolarsa yarım kalan kısım geri siliniyor. `fsync` hata verirse verinin ne kadarının diske indiğini bilemiyoruz, bu yüzden düğüm yeniden açılana kadar yeni kayıt kabul etmiyor.
 
-**Bilinen sınır: vektörün CRC'si yok.** Ödevdeki dosya biçiminde CRC yalnızca metin için var. `vektor.dat` içinde bir kaydın id'si bozulursa açılışta iki dosyanın id'leri karşılaştırıldığı için bunu anlıyoruz. Ama vektörün sayıları diskte bozulursa düğüm bunu fark etmiyor, o kaydın skoru yanlış çıkabilir. Biçimi değiştirmedik, çünkü ödevde baytlarına kadar verilmiş. Bu durum `kill -9` ile oluşmaz, diskin kendisinin bozulması gerekir.
+**Bilinen sınır: vektörün CRC'si yok.** Ödevdeki dosya biçiminde CRC yalnızca metin için var. `vektor.dat` içinde bir kaydın id'si bozulursa açılışta iki dosyanın id'leri karşılaştırıldığı için bunu anlıyoruz. Ama vektörün sayıları diskte bozulursa düğüm bunu fark etmiyor, o kaydın skoru yanlış çıkabilir. Elektrik kesintisinde son vektörün id'si yazılıp yalnızca sayılarının bir kısmı sıfır kaldıysa bunu da göremeyiz. Biçimi değiştirmedik, çünkü ödevde baytlarına kadar verilmiş. İki durum da `kill -9` ile oluşmaz.
 
 ### 1.2 `mmap` ile arama ve eşlemenin büyütülmesi (Çiğdem)
 
@@ -160,6 +162,17 @@ docker run --rm -v "${PWD}:/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 ## 3. Ölçümler
 
 M1, M4, M5(b) ve T5, T2 için yapılan skor düzeltmesinden (`icCarpim`, bkz. 1.2) önce ölçüldü ve sonra tekrarlanmadı. Değişiklik yalnızca iç çarpımın yuvarlanmasıyla ilgili. Mac'te yapılan M1, M5(b) ve T5'te süre biraz değişebilir, çünkü çarpma ve toplama artık tek komutta yapılmıyor. M4 Intel işlemcide ölçüldü, orada Go bu iki işlemi zaten ayrı yapıyordu.
+
+**Özet** (ayrıntılar ve yorumlar aşağıda):
+
+| Ölçüm | Ne ölçüldü? | Sonuç |
+|---|---|---|
+| M1 | 1.000.000 kayıtta `ASK 10`, sıcak önbellek | `read` 645 ms, `mmap` 437 ms |
+| M2 | Saniyedeki `Kaydet` sayısı | `fsync` ile 55,7, `fsync` olmadan 45.181 |
+| M3 | 1.000 kayıt ve 100 aramada sistem çağrıları | `fsync` tam 2.000, kayıt başına 2 |
+| M4 (bonus) | 600.000 kayıt 1, 3 ve 5 düğüme bölününce `ASK 10` | 134,2 / 44,3 / 33,4 ms |
+| M5(a) (bonus) | `writev`, `fdatasync`, `fallocate` | `writev` kazandırmıyor, `fallocate` + `fdatasync` 2,4 kat hızlı |
+| M5(b) (bonus) | `madvise` ipuçları | Ölçülebilir fark yok |
 
 ### M1: `read` ve `mmap` ile arama süresi (Çiğdem)
 
@@ -387,7 +400,7 @@ Sonuç olarak `arama.go` içine `madvise` eklemedik. Sıra atlayarak okuyan bir 
 
 ### Diske yazma ve kurtarma testleri (Kubra)
 
-M2'deki bilgisayarda 12 testin 12'si geçti. Önemli olanlar:
+M2'deki bilgisayarda 13 testin 13'ü geçti. Önemli olanlar:
 
 | Test | Neyi deniyor |
 |---|---|
@@ -395,23 +408,35 @@ M2'deki bilgisayarda 12 testin 12'si geçti. Önemli olanlar:
 | `TestIdempotent` | Aynı id ikinci kez gelince tekrar yazılmıyor mu |
 | `TestEszamanli` | 8 goroutine aynı id'leri aynı anda yazınca her biri bir kez mi kaydediliyor |
 | `TestYarimKayitHerBaytta` | Yazma farklı noktalarda yarıda kesilince dosyalar düzgün kurtarılıyor mu |
+| `TestSonVektorSifirKalirsa` | Son vektör sıfır kalmışsa yalnızca o kayıt mı siliniyor, ortadaki sıfırsa düğüm hata veriyor mu |
 | `TestOrtadaBozulmaSilinmez` | Dosyanın ortası bozuksa düğüm hiçbir şey silmeden hata veriyor mu |
 | `TestKill9` | Program yazarken 10 kez `kill -9` ile öldürülünce `OK` alan kayıtlar duruyor mu |
 
-`TestKill9` sırasında `OK` almış 46 kaydın hepsi sonradan okunabildi.
+`TestKill9` sırasında `OK` almış 50 kaydın hepsi sonradan okunabildi.
 
 ### Bir `Kaydet` sırasındaki sistem çağrıları
 
-`strace` çıktısında yazma sırası görülüyor (satırlar kısaltıldı):
+M2'deki bilgisayarda, tek kayıt ekleyen `TestDosyaBicimi` testi `strace` altında çalıştırıldı. Komut (Git Bash):
 
 ```
-write(metin.dat, ..., 55) = 55
-fsync(metin.dat) = 0
-write(vektor.dat, ..., 1544) = 1544
-fsync(vektor.dat) = 0
+export MSYS_NO_PATHCONV=1
+docker run --rm --cap-add SYS_PTRACE -v "$(pwd -W):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint sh ghcr.io/omu-ceng-research/sysprog-go:latest -c 'go test -c -o /tmp/t ./dugum && strace -f -y -e trace=write,fsync /tmp/t -test.run TestDosyaBicimi 2>&1 | grep "\.dat"'
 ```
 
-55 baytın 16'sı başlık, 39'u metin. 1544 baytın 8'i id, 1536'sı vektör.
+Çıktı (yalnızca geçici klasörün yolu `...` ile kısaltıldı):
+
+```
+[pid  5162] fsync(5<.../metin.dat>) = 0
+[pid  5162] fsync(8<.../vektor.dat>) = 0
+[pid  5162] write(5<.../metin.dat>, "\2\1\0\0\0\0\0\0\t\0\0\0&9\364\313123456789", 25) = 25
+[pid  5162] fsync(5<.../metin.dat>) = 0
+[pid  5162] write(8<.../vektor.dat>, "\2\1\0\0\0\0\0\0\5\1\2<\5\1\2<\5\1\2<\5\1\2<\5\1\2<\5\1\2<"..., 1544) = 1544
+[pid  5162] fsync(8<.../vektor.dat>) = 0
+```
+
+- **İlk iki satır** `Kaydet` değil, açılıştaki kurtarma: iki dosya da `fsync` ediliyor (1.1).
+- **Sonraki dört satır** tek bir `Kaydet`: metni yaz, `fsync`, vektörü yaz, `fsync`. Onay ancak son `fsync` döndükten sonra veriliyor.
+- **25 baytın** 16'sı başlık (id 8, uzunluk 4, CRC32 4), 9'u metin (`123456789`). **1544 baytın** 8'i id, 1536'sı vektör.
 
 ### T1–T5
 
@@ -492,13 +517,53 @@ T4 (koordinatör kill -9, 5000 kayıt + yeni ADD):  GECTI
 
 İlk denemede T2 kalmıştı. Bir düğüm koordinatörden önce açılıp adresini `127.0.0.1` olarak bildirmişti ve cevaplar `5/5` yerine `4/5` geliyordu. Script artık önce koordinatörün açılmasını bekliyor. Yukarıdaki sonuçlar bu düzeltmeden sonra alındı.
 
+**T2, T3 ve T4 tekrarı (Kubra, 2 Ocak 2027):** `kurtar`'a son vektör kontrolü eklendikten sonra (bkz. 1.1) aynı script M2'deki Windows bilgisayarda yeniden çalıştırıldı. Bu, tek bilgisayarda 5 ayrı konteynerle yapılan testtir:
+
+```
+  19:01:21 T2: 10000 kayıt ekleniyor
+  19:02:51 T2: dugum-3 kill -9 ile öldürülüyor
+  19:02:55 T2: 10000 kayıt okunuyor
+  19:03:04 T3: ADD yükü başlıyor
+  19:03:10 T3: yük sürerken dugum-3 kill -9 ile öldürülüyor
+  19:03:16 T3: dugum-3 yeniden başlatılıyor (yük sürüyor)
+  19:03:25 T3: 2307 ADD OK aldı, 0 ADD hata aldı; OK alanlar okunuyor
+  19:03:27 T3: geri dönen düğümün kopyaları için dugum-4 öldürülüp yeniden okunuyor
+  19:03:37 T4: 5000 kayıt ekleniyor
+  19:04:21 T4: yük sürerken koordinatör kill -9 ile öldürülüyor
+  19:04:25 T4: koordinatör döndü; 5000 + 366 kayıt okunuyor
+
+T2 (1 düğüm kill -9, 10000 GET + 20 ASK):  GECTI
+T3 (yük altında kill -9 ve yeniden başlatma):  GECTI
+T4 (koordinatör kill -9, 5000 kayıt + yeni ADD):  GECTI
+```
+
 **T3 ön denemesi (düğüm tarafı):** Ayrı bir Linux ortamında 3 düğümlü küme, tek kopya (`YERLESIM=basit`) ile çalıştırıldı. Kayıt eklenirken bir düğüm `kill -9` ile öldürülüp yeniden başlatıldı. `OK` almış 8.231 kaydın hepsi okunabildi. `R=2` ile yapılan asıl T3 yukarıda.
 
 **T5 ayrıntısı:** M1'deki bilgisayarda ve aynı 1.000.000 kayıtla, 1 koordinatör ve 1 düğüm (`-depo disk`) çalıştırıldı, `sahte-embedder` kullanıldı. `yuk sor -n 20 -k 10` komutu 3 kez çalıştırıldı, ortalamalar 450, 436 ve 435 ms çıktı. Kayıtlar `cmd/toplu-yukle` ile doğrudan düğümün dosyalarına yazıldığı için koordinatörün katalogunda yoklar. Bu yüzden bu test süreyi ölçüyor, sonuçların doğruluğunu ise `TestAraBellekDepoIleAyni` denetliyor.
 
-### T6 provası: 4 bilgisayar (25 Aralık 2026)
+### Farklı bilgisayarlarda T1 ve T2 denemelerimiz
 
-Hepimiz aynı kablosuz ağa bağlanıp T1 ve T2'yi 4 ayrı bilgisayarda çalıştırdık. Ödev T6 için yalnızca bu ikisini istiyor, T3 ve T4'ü ek olarak denedik. Küme `scripts/kume-makinesi.sh` ile açıldı: 5 düğüm, `R=2`, `DEPO=disk`, `YERLESIM=shard`, `sahte-embedder`.
+T1 ve T2'yi kendi bilgisayarlarımızda, aynı ağ üzerinden iki kez denedik:
+
+| | 1. deneme | 2. deneme |
+|---|---|---|
+| Tarih | 25 Aralık 2026 | 2 Ocak 2027 |
+| Bilgisayar | 4 (2 Mac, 2 Windows) | 3 (1 Mac, 2 Windows) |
+| Kod | Skor düzeltmesinden önce | Skor düzeltmesinden sonra |
+| T1 | **Geçti** | **Geçti** |
+| T2 | **Tam geçmedi:** kayıt kaybı yok, 20 sorunun 2'sinde sonuç değişti | **Geçti:** 20 sorunun sonuçları aynı |
+
+İkinci denemeye Duru'nun Mac'i katılamadı, bu yüzden düzeltilmiş kod 4 bilgisayarla henüz denenmedi. Sorun Mac ile Windows arasındaki farktan çıktığı için ikinci denemede de iki tür bilgisayar birlikte kullanıldı.
+
+İki denemede de küme `scripts/kume-makinesi.sh` ile açıldı ve ayarlar aynıydı: 5 düğüm, `R=2`, `DEPO=disk`, `YERLESIM=shard`, `sahte-embedder`.
+
+```bash
+export EMBEDDER=sahte-embedder
+bash scripts/kume-makinesi.sh koordinator yok                          # koordinatör
+IP=<kendi-IP> bash scripts/kume-makinesi.sh dugum <koordinator-IP> 1   # her düğüm ayrı terminalde
+```
+
+#### 1. deneme: 4 bilgisayar (25 Aralık 2026)
 
 | Bilgisayar | Çalışan |
 |---|---|
@@ -507,14 +572,7 @@ Hepimiz aynı kablosuz ağa bağlanıp T1 ve T2'yi 4 ayrı bilgisayarda çalış
 | Deniz (Windows) | Düğüm 1831 |
 | Duru (Mac) | Düğüm 1821 |
 
-| Test | Sonuç |
-|---|---|
-| T1 | **Geçti.** 10.000 ADD'nin hepsi `OK`, düğüm başına 3.790 ile 4.267 kayıt (sınır 3.200 ile 4.800) |
-| T2 | **İlk denemede tam geçmedi.** 10.000 GET doğru, 20 sorunun 2'sinde `ASK 10` sonucu değişti. Düzeltmeden sonra 2 Ocak'ta tekrarlandı ve geçti (aşağıdaki nota ve sonraki bölüme bakınız) |
-| T3 | **Geçti.** Yük altında düğüm 1831 öldürülüp yeniden başlatıldı, `OK` almış 25.603 kayıt okundu |
-| T4 | **Geçti.** Koordinatör öldürülüp yeniden başlatıldı, 5.000 + 1.971 kayıt okundu, 500 yeni ADD'nin hepsi `OK` aldı |
-
-**T1:** Kayıt sayıları yenilendikten sonraki `STATS` çıktısı:
+**T1 geçti.** 10.000 ADD'nin hepsi `OK` aldı. `STATS` çıktısı:
 
 ```
 DUGUM 1391 10.142.2.139:7101 CANLI 4013
@@ -527,21 +585,48 @@ TOPLAM 10000
 
 Ortalama 4.000, en büyük fark %6,7 (düğüm 1821), izin verilen %20.
 
-**T2:** Düğüm 1831 öldürülünce 9. soruda bir kaydın sırası değişti, 19. soruda 5468 yerine aynı skorla görünen 5268 geldi. Kayıt kaybı yok, 10.000 GET'in hepsi doğru.
+**T2 tam geçmedi.** 20 soru soruldu, Deniz'in düğümü (1831) `docker kill -s KILL` ile öldürüldü, aynı sorular yeniden soruldu. 10.000 GET'in hepsi doğruydu, ama iki sorunun `ASK 10` sonucu değişti. `diff` çıktısı:
 
-> **T2 hakkında not**
->
-> - **Karşılaştığımız sorun:** Aynı kaydın skoru Mac'te ve Windows'ta son basamaklarda farklı çıkabiliyordu. Skoru hesaplayan `vektor.IcCarpim` içindeki `t += a[i] * b[i]` satırını Go, Apple M işlemcide tek yuvarlamalı FMA komutuna çeviriyor, Intel/AMD işlemcide ise çarpmayı ve toplamayı ayrı ayrı yuvarlıyor. Düğüm ölünce skor öbür işlemcideki kopyadan gelebildiği için neredeyse eşit skorlu kayıtlar yer değiştirdi. Tek bilgisayardaki T2'de bütün düğümler aynı işlemcide çalıştığı için bu fark görülmemişti.
-> - **Yaptığımız değişiklik:** `dugum/arama.go` artık skoru kendi `icCarpim` fonksiyonuyla hesaplıyor. Satır `t += float32(a[i] * b[i])` oldu, bu çevrim Go'nun iki işlemi birleştirmesini engelliyor (bkz. 1.2). Hazır `vektor/vektor.go` dosyası değişmedi.
-> - **Düzeltmeden sonra:** T2'yi 2 Ocak 2027'de Mac ve Windows bilgisayarlarla yeniden çalıştırdık ve geçti (bkz. "T1 ve T2 tekrarı"). Yukarıdaki tablo değişiklikten önceki sonucu gösteriyor.
+```
+85d84
+< soru 9: 4868 0.5705 Kayıt 4868: Muhafız handa kılıç onardı.
+86a86
+> soru 9: 4868 0.5705 Kayıt 4868: Muhafız handa kılıç onardı.
+190c190
+< soru 19: 5468 0.5121 Kayıt 5468: Muhafız handa mektup çaldı.
+---
+> soru 19: 5268 0.5121 Kayıt 5268: Muhafız handa harita çaldı.
+```
 
-**T3:** Düğüm geri döndükten sonraki ilk okumada 8 kayıt `ERISILEMEZ` hatası verdi. Ardından düğüm 1391 ölüyken ve o da geri döndükten sonra bütün kayıtlar yeniden okundu, ikisinde de hata çıkmadı ve bu 8 kayıt da okundu. Kayıtlar kaybolmadığı için nedenin kablosuz ağdaki kısa bir takılma olduğunu düşünüyoruz, ama bunu ayrıca doğrulamadık.
+9. soruda aynı kayıtlar geldi, biri bir sıra aşağı indi. 19. soruda 5468 yerine, yazılan skoru aynı olan 5268 geldi.
 
-**T4:** Kayıt eklenirken koordinatör öldürüldü. Yeniden açılınca katalogu diskten yükledi, `TOPLAM` 42.574 çıktı: önceki 35.603 kayıt, T4'ün 5.000 kaydı ve koordinatör ölmeden önce `OK` almış 1.971 kayıt.
+Bu denemede T3 ve T4'ü de ek olarak çalıştırdık, ikisi de geçti:
 
-### T1 ve T2 tekrarı: 3 bilgisayar (2 Ocak 2027)
+**T3:** Kayıt eklenirken düğüm 1831 öldürülüp yeniden başlatıldı, `OK` almış 25.603 kayıt okundu. Düğüm geri döndükten sonraki ilk okumada 8 kayıt `ERISILEMEZ` hatası verdi. Ardından düğüm 1391 ölüyken ve o da geri döndükten sonra bütün kayıtlar yeniden okundu, ikisinde de hata çıkmadı ve bu 8 kayıt da okundu. Kayıtlar kaybolmadığı için nedenin kablosuz ağdaki kısa bir takılma olduğunu düşünüyoruz, ama bunu ayrıca doğrulamadık.
 
-T2 düzeltmesini denemek için T1 ve T2'yi aynı ağa (bir telefonun paylaştığı ağ) bağlı 1 Mac ve 2 Windows bilgisayarda yeniden çalıştırdık. Ayarlar aynıydı: 5 düğüm, `R=2`, `DEPO=disk`, `YERLESIM=shard`, `sahte-embedder`.
+**T4:** Kayıt eklenirken koordinatör öldürüldü. Yeniden açılınca katalogu diskten yükledi, `TOPLAM` 42.574 çıktı: önceki 35.603 kayıt, T4'ün 5.000 kaydı ve koordinatör ölmeden önce `OK` almış 1.971 kayıt. Hepsi okundu, ardından eklenen 500 yeni kaydın hepsi de `OK` aldı.
+
+#### Hatanın nedeni ve düzeltme (28 Aralık 2026)
+
+Aynı kaydın skoru Mac'te ve Windows'ta son basamaklarda farklı çıkabiliyordu. Skoru hesaplayan hazır `vektor.IcCarpim` fonksiyonunda şu satır var:
+
+```go
+t += a[i] * b[i]
+```
+
+Go bunu Apple M işlemcide çarpma ve toplamayı birlikte yapan tek bir komuta (FMA) çeviriyor ve sonucu bir kez yuvarlıyor. Intel/AMD işlemcide ise çarpım ve toplam ayrı ayrı yuvarlanıyor. Deniz'in Windows'u kapanınca bazı kayıtların skoru Mac'teki kopyadan geldi. Skoru neredeyse eşit olan kayıtlar da bu küçük fark yüzünden yer değiştirdi. Tek bilgisayardaki T2'de bütün düğümler aynı işlemcide çalıştığı için bunu daha önce görmemiştik.
+
+`dugum/arama.go` artık skoru kendi `icCarpim` fonksiyonuyla hesaplıyor:
+
+```go
+t += float32(a[i] * b[i])
+```
+
+Buradaki `float32(...)` çevrimi Go'nun iki işlemi birleştirmesini engelliyor, böylece iki işlemci de aynı sonucu buluyor (bkz. 1.2). Hazır `vektor/vektor.go` dosyasını değiştirmedik. Bunu `TestIcCarpimHerIslemcideAyni` testi denetliyor.
+
+#### 2. deneme: 3 bilgisayar (2 Ocak 2027)
+
+Düzeltilmiş kodu, bir telefonun paylaştığı ağa bağlı 3 bilgisayarda çalıştırdık:
 
 | Bilgisayar | Çalışan |
 |---|---|
@@ -549,12 +634,7 @@ T2 düzeltmesini denemek için T1 ve T2'yi aynı ağa (bir telefonun paylaştı�
 | Kubra (Windows) | Düğüm 1031 ve 1032 |
 | Deniz (Windows) | Düğüm 411 |
 
-| Test | Sonuç |
-|---|---|
-| T1 | **Geçti.** 10.000 ADD'nin hepsi `OK`, düğüm başına 3.942 ile 4.085 kayıt (sınır 3.200 ile 4.800) |
-| T2 | **Geçti.** Düğüm 1031 ölüyken 20 sorunun `ASK 10` sonuçları öncekiyle aynı, 20.000 GET'in hepsi doğru |
-
-**T1:** Kümede önceden 10.000 kayıt vardı. 5 düğüm de `CANLI` iken 10.000 kayıt daha eklendi (id 10001–20000). Tablo, bu eklemede her düğümün kayıt sayısının ne kadar arttığını gösteriyor:
+**T1 geçti.** Kümede önceden 10.000 kayıt vardı. 5 düğüm de `CANLI` iken 10.000 kayıt daha eklendi (id 10001–20000), hepsi `OK` aldı. Tablo, bu eklemede her düğümün kayıt sayısının ne kadar arttığını gösteriyor (sınır 3.200 ile 4.800):
 
 | Düğüm | Eklenen kayıt | 4.000'den fark |
 |---|---|---|
@@ -564,7 +644,29 @@ T2 düzeltmesini denemek için T1 ve T2'yi aynı ağa (bir telefonun paylaştı�
 | 1031 | 3.942 | %-1,5 |
 | 1032 | 3.971 | %-0,7 |
 
-**T2:** 20 soru düğüm ölmeden önce ve `docker kill -s KILL dugum-1031` komutundan sonra soruldu, 200 sonuç satırının hepsi aynı çıktı. İkinci sorguda koordinatör düğümü `OLU` saymıştı, cevaplar kalan 4 düğümün hepsinden geldi (`4/4`). Ardından düğüm yeniden başlatıldı ve 8.770 kaydıyla kümeye döndü.
+**T2 geçti.** 20 soru soruldu (hepsine `5/5` cevap geldi), sonra Kubra'nın düğümü `docker kill -s KILL dugum-1031` ile öldürüldü ve aynı sorular yeniden soruldu. `T`, koordinatörün içindeki `cokme-testi.sh` için kısayol:
+
+```
+T _sor > ~/Desktop/son-test/sonra.txt
+diff <(grep -v RESULTS ~/Desktop/son-test/once.txt) <(grep -v RESULTS ~/Desktop/son-test/sonra.txt) && echo "ASK AYNI"
+T _oku t1 | grep -c .
+T _oku t1b | grep -c .
+T _stats
+
+ASK AYNI
+0
+0
+DUGUM 411 10.242.205.41:7101 CANLI 4085
+DUGUM 601 10.242.205.60:7101 CANLI 8996
+DUGUM 602 10.242.205.60:7102 CANLI 9065
+DUGUM 1031 10.242.205.103:7101 OLU 8770
+DUGUM 1032 10.242.205.103:7102 CANLI 9084
+TOPLAM 20000
+```
+
+- **`ASK AYNI`:** 20 sorunun 200 sonuç satırının hepsi düğüm ölmeden öncekiyle aynı. İkinci sorguda cevaplar kalan 4 düğümün hepsinden geldi (`4/4`).
+- **İki `0`:** `_oku` yalnızca yanlış okunan kayıtları yazıyor. 20.000 GET'in hepsi doğru.
+- Ardından düğüm 1031 yeniden başlatıldı ve 8.770 kaydıyla kümeye döndü.
 
 ### Gerçek modelle soru testi
 
@@ -595,7 +697,7 @@ Bu test yalnızca `ASK` komutunu ölçüyor. `ANSWER` denemesi bir sonraki böl�
 
 ### Dil modeliyle soru sorma: 4 bilgisayar (25 Aralık 2026)
 
-T6 provasındaki küme kapatılmadan `ASK` ve `ANSWER` komutları denendi. Amaç, bir üyenin kendi düğümünde bulunmayan bir cümle hakkında soru sorup cevap alabildiğini görmekti. Koordinatör `model-embedder` ile yeniden başlatıldı, dil modeli (Qwen3.5-0.8B, `kucuk`) Kubra'nın bilgisayarında çalıştı.
+25 Aralık'taki 4 bilgisayarlı küme kapatılmadan `ASK` ve `ANSWER` komutları denendi. Amaç, bir üyenin kendi düğümünde bulunmayan bir cümle hakkında soru sorup cevap alabildiğini görmekti. Koordinatör `model-embedder` ile yeniden başlatıldı, dil modeli (Qwen3.5-0.8B, `kucuk`) Kubra'nın bilgisayarında çalıştı.
 
 ```bash
 bash scripts/dil-modeli.sh kucuk                           # Kubra
@@ -694,7 +796,7 @@ docker run --rm -v "$(pwd):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 
 | Üye | Sorumlu olduğu kısım | Test ve ölçüm |
 |---|---|---|
-| Kubra | `disk.go`: diske yazma ve kurtarma | T3 (düğüm tarafı), M2, M5(a) |
+| Kubra | `disk.go`: diske yazma ve kurtarma; `arama.go` içindeki skor düzeltmesi (`icCarpim`) | T3 (düğüm tarafı), M2, M5(a) |
 | Çiğdem | `arama.go`: `mmap` ile arama | T5, M1, M5(b) |
 | Deniz | `yerlesim.go`: dağıtım ve sorgu | T1, M4 |
 | Duru | `yerlesim.go`: katalog; `cokme-testi.sh`; çok makineli kurulum | T2, T3 (bütün küme), T4, M3 |
