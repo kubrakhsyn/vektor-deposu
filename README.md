@@ -496,7 +496,7 @@ Hepimiz aynı kablosuz ağa bağlanıp T1 ve T2'yi 4 ayrı bilgisayarda çalış
 | Test | Sonuç |
 |---|---|
 | T1 | **Geçti.** 10.000 ADD'nin hepsi `OK`, düğüm başına 3.790 ile 4.267 kayıt (sınır 3.200 ile 4.800) |
-| T2 | **Tam geçmedi.** 10.000 GET doğru, 20 sorunun 2'sinde `ASK 10` sonucu değişti (aşağıdaki nota bakınız) |
+| T2 | **İlk denemede tam geçmedi.** 10.000 GET doğru, 20 sorunun 2'sinde `ASK 10` sonucu değişti. Düzeltmeden sonra 2 Ocak'ta tekrarlandı ve geçti (aşağıdaki nota ve sonraki bölüme bakınız) |
 | T3 | **Geçti.** Yük altında düğüm 1831 öldürülüp yeniden başlatıldı, `OK` almış 25.603 kayıt okundu |
 | T4 | **Geçti.** Koordinatör öldürülüp yeniden başlatıldı, 5.000 + 1.971 kayıt okundu, 500 yeni ADD'nin hepsi `OK` aldı |
 
@@ -519,11 +519,38 @@ Ortalama 4.000, en büyük fark %6,7 (düğüm 1821), izin verilen %20.
 >
 > - **Karşılaştığımız sorun:** Aynı kaydın skoru Mac'te ve Windows'ta son basamaklarda farklı çıkabiliyordu. Skoru hesaplayan `vektor.IcCarpim` içindeki `t += a[i] * b[i]` satırını Go, Apple M işlemcide tek yuvarlamalı FMA komutuna çeviriyor, Intel/AMD işlemcide ise çarpmayı ve toplamayı ayrı ayrı yuvarlıyor. Düğüm ölünce skor öbür işlemcideki kopyadan gelebildiği için neredeyse eşit skorlu kayıtlar yer değiştirdi. Tek bilgisayardaki T2'de bütün düğümler aynı işlemcide çalıştığı için bu fark görülmemişti.
 > - **Yaptığımız değişiklik:** `dugum/arama.go` artık skoru kendi `icCarpim` fonksiyonuyla hesaplıyor. Satır `t += float32(a[i] * b[i])` oldu, bu çevrim Go'nun iki işlemi birleştirmesini engelliyor (bkz. 1.2). Hazır `vektor/vektor.go` dosyası değişmedi.
-> - **Henüz yapmadığımız:** Değişiklikten sonra T2'yi 4 bilgisayarda yeniden çalıştırmadık. Yukarıdaki tablo değişiklikten önceki sonucu gösteriyor.
+> - **Düzeltmeden sonra:** T2'yi 2 Ocak 2027'de Mac ve Windows bilgisayarlarla yeniden çalıştırdık ve geçti (bkz. "T1 ve T2 tekrarı"). Yukarıdaki tablo değişiklikten önceki sonucu gösteriyor.
 
 **T3:** Düğüm geri döndükten sonraki ilk okumada 8 kayıt `ERISILEMEZ` hatası verdi. Ardından düğüm 1391 ölüyken ve o da geri döndükten sonra bütün kayıtlar yeniden okundu, ikisinde de hata çıkmadı ve bu 8 kayıt da okundu. Kayıtlar kaybolmadığı için nedenin kablosuz ağdaki kısa bir takılma olduğunu düşünüyoruz, ama bunu ayrıca doğrulamadık.
 
 **T4:** Kayıt eklenirken koordinatör öldürüldü. Yeniden açılınca katalogu diskten yükledi, `TOPLAM` 42.574 çıktı: önceki 35.603 kayıt, T4'ün 5.000 kaydı ve koordinatör ölmeden önce `OK` almış 1.971 kayıt.
+
+### T1 ve T2 tekrarı: 3 bilgisayar (2 Ocak 2027)
+
+T2 düzeltmesini denemek için T1 ve T2'yi aynı ağa (bir telefonun paylaştığı ağ) bağlı 1 Mac ve 2 Windows bilgisayarda yeniden çalıştırdık. Ayarlar aynıydı: 5 düğüm, `R=2`, `DEPO=disk`, `YERLESIM=shard`, `sahte-embedder`.
+
+| Bilgisayar | Çalışan |
+|---|---|
+| Çiğdem (Mac) | Koordinatör, düğüm 601 ve 602 |
+| Kubra (Windows) | Düğüm 1031 ve 1032 |
+| Deniz (Windows) | Düğüm 411 |
+
+| Test | Sonuç |
+|---|---|
+| T1 | **Geçti.** 10.000 ADD'nin hepsi `OK`, düğüm başına 3.942 ile 4.085 kayıt (sınır 3.200 ile 4.800) |
+| T2 | **Geçti.** Düğüm 1031 ölüyken 20 sorunun `ASK 10` sonuçları öncekiyle aynı, 20.000 GET'in hepsi doğru |
+
+**T1:** Kümede önceden 10.000 kayıt vardı. 5 düğüm de `CANLI` iken 10.000 kayıt daha eklendi (id 10001–20000). Tablo, bu eklemede her düğümün kayıt sayısının ne kadar arttığını gösteriyor:
+
+| Düğüm | Eklenen kayıt | 4.000'den fark |
+|---|---|---|
+| 411 | 4.085 | %+2,1 |
+| 601 | 4.012 | %+0,3 |
+| 602 | 3.990 | %-0,3 |
+| 1031 | 3.942 | %-1,5 |
+| 1032 | 3.971 | %-0,7 |
+
+**T2:** 20 soru düğüm ölmeden önce ve `docker kill -s KILL dugum-1031` komutundan sonra soruldu, 200 sonuç satırının hepsi aynı çıktı. İkinci sorguda koordinatör düğümü `OLU` saymıştı, cevaplar kalan 4 düğümün hepsinden geldi (`4/4`). Ardından düğüm yeniden başlatıldı ve 8.770 kaydıyla kümeye döndü.
 
 ### Gerçek modelle soru testi
 
