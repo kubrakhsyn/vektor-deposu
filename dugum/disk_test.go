@@ -238,6 +238,41 @@ func TestSifirlarlaDoluSon(t *testing.T) {
 	dogrula(t, ac(t, k), k, 1)
 }
 
+// Elektrik, vektörün fsync'i bitmeden kesilirse vektor.dat uzamış ama son kayıt
+// sıfır kalmış olabilir. O kayda OK verilmemiştir: yalnızca o silinmeli, düğüm
+// açılmalı ve aynı id yeniden eklenebilmelidir. Sıfır kalan kayıt ortadaysa sebep
+// bu olamaz; depo açılmamalı ve dosyalara dokunmamalıdır.
+func TestSonVektorSifirKalirsa(t *testing.T) {
+	k := t.TempDir()
+	d := ac(t, k)
+	yaz(t, d, 1, 2, 3)
+	d.Kapat()
+	m, v := oku(t, k, "metin.dat"), oku(t, k, "vektor.dat")
+	sifirla := func(sira int) []byte { // sira: 0'dan başlar
+		b := bytes.Clone(v)
+		clear(b[sira*VektorKayitBoyu : (sira+1)*VektorKayitBoyu])
+		return b
+	}
+
+	dosyaYaz(t, k, "vektor.dat", sifirla(2))
+	d = ac(t, k)
+	dogrula(t, d, k, 1, 2)
+	yaz(t, d, 3)
+	dogrula(t, d, k, 1, 2, 3)
+	d.Kapat()
+
+	ortasi := sifirla(1)
+	dosyaYaz(t, k, "metin.dat", m)
+	dosyaYaz(t, k, "vektor.dat", ortasi)
+	if d, err := AcDiskDepo(k); err == nil {
+		d.Kapat()
+		t.Fatal("ortası bozuk depo açıldı")
+	}
+	if !bytes.Equal(oku(t, k, "metin.dat"), m) || !bytes.Equal(oku(t, k, "vektor.dat"), ortasi) {
+		t.Error("bozuk dosyalar değiştirildi")
+	}
+}
+
 // Bozulma dosyanın ORTASINDAYSA kesmek, OK verilmiş kayıtları silerdi. Depo
 // açılmamalı ve dosyalara dokunmamalıdır.
 func TestOrtadaBozulmaSilinmez(t *testing.T) {
