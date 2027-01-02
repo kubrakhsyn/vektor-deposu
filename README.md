@@ -793,6 +793,7 @@ docker run --rm -v "$(pwd):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 | `TestOrtadaBozulmaSilinmez` | Dosyanın ortası bozuksa hiçbir şey silinmeden hata mı veriliyor |
 
 ## 5. İş bölümü
+**Proje panosu:** [GitHub Projects](https://github.com/users/kubrakhsyn/projects/2)
 
 | Üye | Sorumlu olduğu kısım | Test ve ölçüm |
 |---|---|---|
