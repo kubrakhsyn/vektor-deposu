@@ -2,6 +2,17 @@
 
 Sistem Programlama 2026–2027 dönem ödevi, dört kişilik grup çalışması.
 
+
+## Ödev Sahipleri
+
+| Öğrenci No | Ad Soyad |
+|---|---|
+| 22060356 | Duru Macit |
+| 24060395 | Kübra Karahüseyin |
+| 24060403 | Deniz Memiş |
+| 24060408 | Çiğdem Özdemir |
+
+
 Projede cümleleri anlamlarına göre arayabilen bir depo var. Kayıtlar tek bilgisayarda değil, birden fazla düğümde tutuluyor. Amaç, bir düğüm aniden kapansa bile `OK` cevabı verilmiş hiçbir kaydın kaybolmaması.
 
 ## 1. Mimari ve tasarım kararları
