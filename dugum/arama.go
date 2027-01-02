@@ -1,7 +1,7 @@
 package dugum
 
 // ═══════════════════════════════════════════════════════════════════════════
-// ÜYE 2: mmap İLE ARAMA (ödev metni 5.4; puan bölümü A3)
+// mmap İLE ARAMA (ödev metni 5.4; puan bölümü A3). Yazan: Çiğdem
 //
 // ─── BU DOSYANIN GÖREVİ ────────────────────────────────────────────────────
 //
@@ -11,9 +11,9 @@ package dugum
 //
 // ─── NEDEN AYRI DOSYA? ─────────────────────────────────────────────────────
 //
-// Diske yazma ve kurtarma (Üye 1) disk.go'dadır. Arama burada durduğu için iki
-// kişinin kodu birbirine karışmaz. disk.go'ya yalnızca "TODO (Üye 2)" yazan
-// yerlerde dokunulmuştur.
+// Diske yazma ve kurtarma (Kubra) disk.go'dadır. Arama burada durduğu için iki
+// kişinin kodu birbirine karışmaz. disk.go'da eşlemeyle ilgili yalnızca birkaç satır
+// vardır: esleme alanı ile esle ve eslemeyiKapat çağrıları.
 //
 // ─── NEDEN mmap? ───────────────────────────────────────────────────────────
 //
