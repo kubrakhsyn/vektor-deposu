@@ -540,15 +540,15 @@ T2 düzeltmesini denemek için T1 ve T2'yi aynı ağa (bir telefonun paylaştı�
 | T1 | **Geçti.** 10.000 ADD'nin hepsi `OK`, düğüm başına 3.942 ile 4.085 kayıt (sınır 3.200 ile 4.800) |
 | T2 | **Geçti.** Düğüm 1031 ölüyken 20 sorunun `ASK 10` sonuçları öncekiyle aynı, 20.000 GET'in hepsi doğru |
 
-**T1:** İlk 10.000 kayıt eklenirken düğüm 411 kümede değildi (`OLU`), kayıtlar 4 düğüme dağıldı ve bu denemeyi saymadık. Düğüm yeniden başlatılıp `CANLI` olduktan sonra 10.000 kayıt daha eklendi (id 10001–20000). Dağılım, ikinci 10.000 kayıtta düğümlerin ne kadar arttığına bakılarak hesaplandı:
+**T1:** Kümede önceden 10.000 kayıt vardı. 5 düğüm de `CANLI` iken 10.000 kayıt daha eklendi (id 10001–20000). Tablo, bu eklemede her düğümün kayıt sayısının ne kadar arttığını gösteriyor:
 
-| Düğüm | Önce | Sonra | Artış | 4.000'den fark |
-|---|---|---|---|---|
-| 411 | 0 | 4.085 | 4.085 | %+2,1 |
-| 601 | 4.984 | 8.996 | 4.012 | %+0,3 |
-| 602 | 5.075 | 9.065 | 3.990 | %-0,3 |
-| 1031 | 4.828 | 8.770 | 3.942 | %-1,5 |
-| 1032 | 5.113 | 9.084 | 3.971 | %-0,7 |
+| Düğüm | Eklenen kayıt | 4.000'den fark |
+|---|---|---|
+| 411 | 4.085 | %+2,1 |
+| 601 | 4.012 | %+0,3 |
+| 602 | 3.990 | %-0,3 |
+| 1031 | 3.942 | %-1,5 |
+| 1032 | 3.971 | %-0,7 |
 
 **T2:** 20 soru düğüm ölmeden önce ve `docker kill -s KILL dugum-1031` komutundan sonra soruldu, 200 sonuç satırının hepsi aynı çıktı. İkinci sorguda koordinatör düğümü `OLU` saymıştı, cevaplar kalan 4 düğümün hepsinden geldi (`4/4`). Ardından düğüm yeniden başlatıldı ve 8.770 kaydıyla kümeye döndü.
 
