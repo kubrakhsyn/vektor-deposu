@@ -42,10 +42,10 @@ package dugum
 // ═══════════════════════════════════════════════════════════════════════════
 // Yukarıdaki açıklama hocanın şablonundandır. Buradan sonrası bizim yazdığımız kısımdır.
 //
-// ─── KİM NEYİ YAZIYOR? (ödev metni, Tablo 11) ──────────────────────────────
+// ─── KİM NEYİ YAZDI? (ödev metni, Tablo 11) ──────────────────────────────
 //
-//	Üye 1 (Kubra)  dosyaları açma, kurtarma, Kaydet, Getir   (5.1-5.3; A1, A2)   YAZILDI
-//	Üye 2          mmap ile Ara, eşlemenin büyütülmesi       (5.4; A3)           YAZILDI (arama.go)
+//	Kubra   dosyaları açma, kurtarma, Kaydet, Getir   (5.1-5.3; A1, A2)   bu dosya
+//	Çiğdem  mmap ile Ara, eşlemenin büyütülmesi       (5.4; A3)           arama.go
 //
 // ─── BU DOSYANIN GÖREVİ ────────────────────────────────────────────────────
 //
@@ -166,7 +166,7 @@ type DiskDepo struct {
 	bozuk     error                // nil değilse depo artık kayıt kabul etmemektedir
 	esitle    func(*os.File) error // fsync; yalnızca testler ve M2 ölçümü değiştirir
 
-	esleme *esleme // Üye 2: vektor.dat'ın mmap edilmiş hâli (arama.go); mu korur
+	esleme *esleme // vektor.dat'ın mmap edilmiş hâli (arama.go); mu korur
 }
 
 // AcDiskDepo, klasördeki dosyaları açmakta (yoksa oluşturmakta), kurtarma
@@ -182,7 +182,7 @@ func AcDiskDepo(klasor string) (*DiskDepo, error) {
 		d.Kapat()
 		return nil, err
 	}
-	// Üye 2: vektor.dat burada mmap ile eşlenir (arama.go). kurtar'dan SONRA
+	// vektor.dat burada mmap ile eşlenir (arama.go). kurtar'dan SONRA
 	// olmalıdır: dosyanın boyu artık tam olarak d.kayit × VektorKayitBoyu'dur.
 	if err := d.esle(); err != nil {
 		d.Kapat()
@@ -206,7 +206,7 @@ func (d *DiskDepo) Kapat() error {
 	defer d.yazma.Unlock()
 	d.mu.Lock() // sürmekte olan Getir bitsin
 	defer d.mu.Unlock()
-	d.eslemeyiKapat() // Üye 2: munmap (arama.go)
+	d.eslemeyiKapat() // munmap (arama.go)
 	var hata error
 	for _, f := range []*os.File{d.metinDosya, d.vektorDosya} {
 		if f != nil {
@@ -323,28 +323,24 @@ func (d *DiskDepo) kurtar() error {
 		return err
 	}
 
-	// 4. adım: kalan kayıtları fsync et. (SONRADAN DÜZELTİLDİ)
+	// 4. adım: kalan kayıtları fsync et.
 	//
-	// ÖNCE NASILDI? fsync yalnızca dosyanın sonu kesildiyse (kes içinde)
-	// yapılıyordu. Kesilecek bir şey yoksa "dosyada tam duran kayıt zaten
-	// disktedir" diye varsaymış oluyorduk. Yanlıştı: dosyadan okuyabildiğimiz bayt
-	// diskte değil, yalnızca sayfa önbelleğinde (RAM) olabilir.
-	//
-	// HANGİ DURUMDA SORUN ÇIKARDI?
+	// NEDEN GEREKLİ? Dosyadan okuyabildiğimiz bayt diskte değil, yalnızca sayfa
+	// önbelleğinde (RAM) olabilir. fsync yapılmasaydı şu sıra veri kaybettirirdi:
 	//   a. Kaydet vektörü write ile yazdı, fsync'ten ÖNCE kill -9 geldi. Çekirdek
 	//      ölmediği için baytlar sayfa önbelleğinde durur.
-	//   b. Düğüm yeniden açıldı, son kayıt tam göründü ve kabul edildi.
-	//   c. Koordinatör aynı id'yi yeniden gönderdi. Kaydet, id haritada olduğu
-	//      için yazmadan ve fsync etmeden nil döndü.
-	//   d. Hemen ardından elektrik kesilseydi, onaylanmış kayıt kaybolabilirdi.
+	//   b. Düğüm yeniden açılır, son kayıt tam görünür ve kabul edilir.
+	//   c. Koordinatör aynı id'yi yeniden gönderir. Kaydet, id haritada olduğu
+	//      için yazmadan ve fsync etmeden nil döner.
+	//   d. Hemen ardından elektrik kesilirse onaylanmış kayıt kaybolur.
 	//
-	// ŞİMDİ: haritaya giren her kayıt önce fsync edilir, yani Kaydet'in "haritadaki
-	// her kayıt fsync edilmiştir" varsayımı açılıştan sonra da doğrudur. Bedeli
-	// Kaydet başına değil, açılış başına iki fsync'tir. fsync kesmeden SONRA
+	// Bu yüzden haritaya giren her kayıt önce fsync edilir, yani Kaydet'in
+	// "haritadaki her kayıt fsync edilmiştir" varsayımı açılıştan sonra da doğrudur.
+	// Bedeli Kaydet başına değil, açılış başına iki fsync'tir. fsync kesmeden SONRA
 	// yapıldığı için yeni dosya boyunu da kalıcı yapar.
 	//
-	// Açık olan dosya vektor.dat'tı: vektör, ancak metnin fsync'i bitince yazılır.
-	// metin.dat'ı da fsync ediyoruz ki doğruluk bu sıraya bağlı kalmasın.
+	// Yukarıdaki durum yalnızca vektor.dat'ta oluşabilir, çünkü vektör ancak metnin
+	// fsync'i bitince yazılır. metin.dat'ı da fsync ediyoruz ki doğruluk bu sıraya bağlı kalmasın.
 	// fsync hata verirse kayıtlara güvenilemez, düğüm açılmaz.
 	for _, f := range []*os.File{d.metinDosya, d.vektorDosya} {
 		if err := d.esitle(f); err != nil {
@@ -428,7 +424,7 @@ func dosyaBitti(err error) bool {
 // idleriDogrula, iki dosyanın i. kayıtlarının aynı id'ye ait olduğunu
 // denetlemektedir. metin.dat'ın CRC'si id'yi KAPSAMAZ (biçim ödevde böyle
 // verilmiştir); bozulan bir id ancak bu karşılaştırmayla yakalanabilir.
-// Ara da (Üye 2) vektor.dat'taki her id'nin d.ofset'te bulunduğuna güvenebilir.
+// Ara da (arama.go) vektor.dat'taki her id'nin d.ofset'te bulunduğuna güvenebilir.
 func (d *DiskDepo) idleriDogrula(kayitlar []metinKaydi) error {
 	var b [8]byte
 	for i, k := range kayitlar {
@@ -518,7 +514,7 @@ func (d *DiskDepo) Kaydet(id uint64, metin string, v []byte) error {
 	// 3. Kayıt artık diskte. Şimdi Getir'e görünür yapılır. mu yalnızca burada,
 	// fsync'ler bittikten sonra ve kısa süre tutulur.
 	d.mu.Lock()
-	// Üye 2: eşleme burada değil, gerektiğinde Ara'da büyütülür (arama.go, eslemeyiAl).
+	// Eşleme burada değil, gerektiğinde Ara'da büyütülür (arama.go, eslemeyiAl).
 	d.ofset[id] = d.metinSon // kayıt, eski sonun olduğu yerden başlar
 	d.kayit++
 	d.mu.Unlock()
@@ -598,7 +594,7 @@ func (d *DiskDepo) Getir(id uint64) (string, bool, error) {
 }
 
 // metinOku, metin.dat'ta verilen ofsetteki kaydın metnini okumaktadır. Çağıran:
-// Getir; Ara da (Üye 2) sonuçların metni için kullanabilir. Kilit ALMAZ; çağıran d.mu'yu tutuyor
+// Getir ve Ara (sonuçların metni için). Kilit ALMAZ; çağıran d.mu'yu tutuyor
 // olmalıdır (aynı RWMutex'te iç içe RLock kilitlenmeye yol açabilir).
 //
 // ReadAt → pread64: ofset çağrının içinde verilir. lseek + read kullanılsaydı
@@ -624,6 +620,6 @@ func (d *DiskDepo) metinOku(ofset int64) (string, error) {
 	return string(metin), nil
 }
 
-// ═══ 5. ARAMA (Üye 2) ═══════════════════════════════════════════════════════
+// ═══ 5. ARAMA (arama.go) ═══════════════════════════════════════════════════════
 
 // Ara ve mmap eşlemesi arama.go dosyasındadır.

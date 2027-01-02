@@ -41,6 +41,8 @@ Bir istisna var: `metin.dat` dosyasının sadece son kaydı bozulmuşsa o kayıt
 
 **Yazma hata verirse.** Örneğin disk dolarsa yarım kalan kısım geri siliniyor. `fsync` hata verirse verinin ne kadarının diske indiğini bilemiyoruz, bu yüzden düğüm yeniden açılana kadar yeni kayıt kabul etmiyor.
 
+**Bilinen sınır: vektörün CRC'si yok.** Ödevdeki dosya biçiminde CRC yalnızca metin için var. `vektor.dat` içinde bir kaydın id'si bozulursa açılışta iki dosyanın id'leri karşılaştırıldığı için bunu anlıyoruz. Ama vektörün sayıları diskte bozulursa düğüm bunu fark etmiyor, o kaydın skoru yanlış çıkabilir. Biçimi değiştirmedik, çünkü ödevde baytlarına kadar verilmiş. Bu durum `kill -9` ile oluşmaz, diskin kendisinin bozulması gerekir.
+
 ### 1.2 `mmap` ile arama ve eşlemenin büyütülmesi (Çiğdem)
 
 Kod: `dugum/arama.go`, testler: `dugum/arama_test.go`, T5 verisini üreten program: `cmd/toplu-yukle`
@@ -157,6 +159,8 @@ docker run --rm -v "${PWD}:/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoint g
 
 ## 3. Ölçümler
 
+M1, M4, M5(b) ve T5, T2 için yapılan skor düzeltmesinden (`icCarpim`, bkz. 1.2) önce ölçüldü ve sonra tekrarlanmadı. Değişiklik yalnızca iç çarpımın yuvarlanmasıyla ilgili. Mac'te yapılan M1, M5(b) ve T5'te süre biraz değişebilir, çünkü çarpma ve toplama artık tek komutta yapılmıyor. M4 Intel işlemcide ölçüldü, orada Go bu iki işlemi zaten ayrı yapıyordu.
+
 ### M1: `read` ve `mmap` ile arama süresi (Çiğdem)
 
 **Ortam:** MacBook Pro, Apple M1, 16 GB bellek, dahili Apple SSD, macOS 26.6.2, Docker Desktop 4.96.3 (8 çekirdek, yaklaşık 8 GB bellek ayrılmış)
@@ -203,6 +207,16 @@ Her denemede tek düğüme 2.000 kayıt yazıldı. Sonuçlar saniyedeki `Kaydet`
 | **Ortalama** | **55,7** | **45.181** |
 
 **Yorum:** `fsync` olmadan yaklaşık 800 kat daha hızlı. Çünkü `fsync` yokken veri sadece belleğe yazılıyor, diskin işini bitirmesi beklenmiyor. `fsync` ile bir kayıt ortalama 18 ms sürüyor. Her kayıtta iki `fsync` olduğu için bu, `fsync` başına yaklaşık 9 ms demek.
+
+**Tekrar (2 Ocak 2027):** M5(a)'da aynı bilgisayarda `fsync` başına yaklaşık 3,2 ms çıkmıştı, burada 9 ms. Farkın nereden geldiğini görmek için M2'yi `-count 5` ile yeniden çalıştırdık, hemen ardından M5(a)'nın düz `fsync` satırını da ölçtük:
+
+| Ölçüm | 5 deneme (kayıt/sn) | Ortalama | `fsync` başına |
+|---|---|---|---|
+| M2, `fsync` ile (kayıt başına iki `fsync`) | 49,1 / 60,6 / 55,6 / 60,1 / 58,0 | **56,7** | yaklaşık 8,9 ms |
+| M2, `fsync` olmadan | 42.323 / 44.889 / 42.512 / 52.820 / 50.015 | **46.512** | - |
+| M5(a), düz `fsync` (kayıt başına bir `fsync`) | 132,2 / 113,4 / 79,0 / 102,4 / 114,8 | **108,4** | yaklaşık 9,5 ms |
+
+M2 ilk ölçümle aynı çıktı. Arka arkaya ölçülünce iki testte `fsync` başına süre de birbirine yakın, yani fark `Kaydet` kodundan gelmiyor. Değişen, `fsync`'in o günkü hızı: M5(a)'nın ölçüldüğü gün çoğu deneme daha hızlıydı. Bunun nedenini bulamadık.
 
 **`fsync`'siz sürüm neden kabul edilemez?** Çünkü `OK` dediğimiz anda kayıt henüz diskte olmayabilir. Sadece program `kill -9` ile ölürse veri genelde kaybolmaz, işletim sisteminin belleğinde durur ve sonra diske yazılır. Ama elektrik kesilirse ya da işletim sistemi çökerse o bellek de gider ve `OK` verilmiş kayıtlar kaybolur. Bu yüzden `fsync`'siz sürüm sadece ölçümde kullanılıyor, asıl kodda `fsync` her zaman yapılıyor.
 
@@ -301,7 +315,7 @@ docker run --rm -v "$(pwd -W):/kod" -v vektor-go:/go/pkg/mod -w /kod --entrypoin
 
 Ölçüm kodu `dugum/m5a_linux_test.go` dosyasında, `disk.go` değiştirilmedi. Her denemede geçici bir dosyaya `metin.dat` biçiminde 1.000 kayıt (kayıt başına 86 bayt) yazıldı, her kayıttan sonra diske inmesi beklendi. Her yöntem 10 kez denendi. M2'de `Kaydet` iki dosyaya yazıyor, burada tek dosya var.
 
-Bazı denemeler nedensiz görünen bir yavaşlamaya denk geldi (kayıt başına yaklaşık 3,3 ms yerine 6-10 ms). Hiçbir denemeyi atmadık. Ortalama bu denemelerden çok etkilendiği için ortancayı da yazdık ve yöntemleri ortancaya göre karşılaştırdık.
+Bazı denemeler nedensiz görünen bir yavaşlamaya denk geldi (kayıt başına yaklaşık 3,3 ms yerine 6-10 ms). Hiçbir denemeyi atmadık. Ortalama bu denemelerden çok etkilendiği için ortancayı da yazdık ve yöntemleri ortancaya göre karşılaştırdık. 2 Ocak'ta düz `fsync` satırını yeniden ölçünce kayıt başına yaklaşık 9,5 ms çıktı (bkz. M2'deki tekrar). Bu yüzden aşağıdaki sayıların kendisine değil, aynı gün ölçülen yöntemlerin birbirine oranına bakılmalı.
 
 **1. Başlık ve metin: iki `write`, tek `writev`, tek `write`** (kayıt/sn)
 
@@ -373,7 +387,7 @@ Sonuç olarak `arama.go` içine `madvise` eklemedik. Sıra atlayarak okuyan bir 
 
 ### Diske yazma ve kurtarma testleri (Kubra)
 
-Yukarıdaki bilgisayarda 12 testin 12'si geçti. Önemli olanlar:
+M2'deki bilgisayarda 12 testin 12'si geçti. Önemli olanlar:
 
 | Test | Neyi deniyor |
 |---|---|
